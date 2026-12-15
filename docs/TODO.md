@@ -369,6 +369,7 @@
   - [x] 依赖自动寻找：`runtime::roots()` 固定为 exe 旁 `third_party` → `%LOCALAPPDATA%\imag2\runtime` → 仅 target 下的源码 `third_party`；libvips/libjxl 不再扫描整条 PATH，ffmpeg/tar 单独例外。
   - [x] 依赖自动下载：`imag2 deps --install [--offline]` 与桌面“关于”页按钮；只接受 HTTPS，逐个核对锁定 SHA-256，`.part` 原子改名，staging 解压后 rename，失败保留旧安装；离线只复用已验证归档。
   - [x] 可移植测试包：`python scripts/package_release.py -o out/imag2-test-package.zip`（两个 exe + 52 个固定 DLL + examples + 许可 + README，约 27.3 MB）；空 `LOCALAPPDATA` 下离线/联网安装与 5K JXL 转换实测通过。
+  - [x] 公开源码与 GitHub Release：仓库 `hzq1991-a11y/imag2` 已推送 `main`（提交 `9c888c6`）和 `v27` 标签；[Release v27](https://github.com/hzq1991-a11y/imag2/releases/tag/v27) 上传 `imag2-v27-windows-x64.zip`（34,211,189 B，168 项，SHA-256 `c865c6d54e586ca09522239abca578c3806fea16144bc03467c656f6f50ab2ef`）。公开源码只含源码、构建头文件和许可证；采用 GPL-3.0-or-later，随包附 `COPYING`、`THIRD_PARTY_NOTICES.md` 与 `SOURCE-OFFER.md`。
   - [ ] GitHub Actions（windows-latest）：fmt/clippy/test + 打包；`THIRD_PARTY_LICENSES.md` 完整传递依赖清单；干净机验收；代码签名与自动更新。
   验收：干净机器启动 + `doctor` + 最小转换；许可证与实际 DLL 一致；真实窗口验收见 [HANDOFF](../HANDOFF.md) §8 第 6 项。
 

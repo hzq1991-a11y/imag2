@@ -1,28 +1,65 @@
 # imag2
 
-流程优先的原生批量图像工作站：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。支持普通像素转换、逐字节 JPEG ↔ JPEG XL 重构、DNG 显影与实验性 CFA 无损归档、AVIF/HEIC 硬件编解码，以及 libvips 原生操作。
+**流程优先的 Windows x64 原生批量图像工作站**：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。把硬件编解码、无损归档、逐字节重构和完整 libvips 参数放进同一个可预览、可预检、可批量恢复的图形界面。
 
-## 下载
+当前版本 **v27**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
 
-最新版：请前往 [GitHub Releases](https://github.com/hzq1991-a11y/imag2/releases/latest) 下载 Windows x64 便携包和对应的源码归档。
+## 核心优势
 
-当前 **v27** 重点：
+### 1. AVIF / HEIC 硬件编解码：直接使用 NVIDIA 与 Intel 硬件
 
-- 新增 imag2 专用 Bayer CFA 无损归档（`dng_cfa_jxl`）与逐字节恢复（`dng_cfa_restore`）。
-- 归档 DNG 可在程序内直接重新输入、快速预览、工作流预览及显影，无需外部解包工具。
-- 归档和恢复都会校验 SHA-256；损坏或不兼容的外部 CFA JXL 会明确拒绝。
-- 保留原片是推荐做法；该归档是 imag2 自有实验格式，不保证第三方 RAW 软件可读取。
+- **双厂商直连**：默认通过 NVIDIA NVENC/NVDEC SDK 编解码，显式 `intel` 后端通过 Intel oneVPL；直接使用系统驱动，无需安装 CUDA Toolkit 或 FFmpeg。FFmpeg 只保留为可选的兼容桥。
+- **HEIC 与 AVIF 都支持**：两家硬件后端均提供 AVIF（AV1）和 HEIC（HEVC）的 8/10 位单帧硬件编码、解码与跨格式转码；实际能力以 `imag2 doctor --gpu` 的运行时探测结果为准。
+- **原始 YUV 留在显存**：符合条件且位深相同的 AVIF/HEIC 转码直接传递 NV12/P010，不把中间原始帧复制回 CPU。偶数对齐裁剪、90/180/270 度旋转、水平/垂直翻转可由 NVIDIA CUDA 内核或 Intel VPP 在显存中完成。
+- **标准量化之外还有 IQ / IQ+**：标准量化、空间/分段自适应量化以及自定义 Delta QP 图在两家后端均可选择；RGB8 转 YUV 时可使用 `cs420_hq` 高质量色度采样，原 YUV 直通时保留源色度。
+- **不是“转出去就算成功”**：每个硬件输出都由独立构建的 libheif/libde265 重新完整解码，核对尺寸、位深与像素；跨 NVIDIA/Intel 的硬解码结果在测试语料上逐字节一致。
+- **元数据与 ICC 可审计**：硬件输出支持 Strip / Preserve / RemoveGps 与 Unmanaged / PreserveIcc / ConvertSrgb；EXIF、XMP 和 RGB ICC 写回后独立逐字节读回核验。详见 [SDK 直连](docs/GPU-DIRECT.md)、[HEIC](docs/GPU-HEIC.md)、[AVIF](docs/GPU-AVIF.md) 和 [HEIF 输入](docs/HEIF-INPUT.md)。
+
+适用边界：当前硬件路径面向不透明、SDR、单帧、4:2:0、宽高为 256–8192 偶数且受设备限制的图像；缩放、调色和跨位深仍走 CPU RGB8。第三方 HEIF 的网格、多图、辅助图和增益图未完整开放。需要支持相应格式的显卡与驱动（NVIDIA 测试基线为驱动 610.0+）。
+
+### 2. DNG → JPEG XL：原始样本无损压缩与可逆恢复
+
+- **标准 DNG 1.7 路径**：`dng_jxl` 直接重写 classic TIFF DNG 的主图，使用 JPEG XL Compression=52546，不经过去马赛克、显影、旋转或色彩转换。支持 8/12/16 位 LinearRaw 子集：未压缩源和无损 JPEG 源按 RAW 码值逐样本验证，有损 JPEG 源按每段原始 JPEG 码流验证。
+- **v27 实验性 CFA 无损归档**：`dng_cfa_jxl` 针对无压缩 16 位 2×2 Bayer DNG，按同色位置重排四个相位后用 JPEG XL 无损压缩；保留原始相机标签。它不修改原始传感器值，避免普通 RAW 转换带来的位深、色彩或插值损失。
+- **压缩后仍能在 imag2 中用**：归档的 `.dng` 可直接再次导入，程序在内存中验证并解码回原始 DNG，再进入缩略图、预览、工作流编辑和 LibRaw 显影，无需手动解包。`dng_cfa_restore` 可逐字节恢复压缩前文件并核对 SHA-256。
+- **不是只做“看起来一样”**：标准路径重新解析目录、标签、预览和主图，校验每个 RAW 样本或原始 JPEG 段；CFA 归档同时校验归档自身哈希和原片哈希，损坏或篡改会明确拒绝。实测三份标准样本整文件节省 26.68%、10.53%、67.52%；一份 25,191,896 B 的 vivo CFA 原片归档到 12,592,307 B（50.01%），恢复后与原片逐字节一致。体积收益随相机、位深和图像内容变化。
+- **边界透明**：标准 DNG JXL 的 52546 兼容性依赖读取器支持 DNG 1.7；CFA JPEG XL 归档是 imag2 自有实验格式，**不保证 Adobe 或其他 RAW 软件可读取**。请保留原片，详见 [DNG-JXL 说明](docs/DNG-JXL.md)、[归档预设](examples/dng-cfa-jxl.json) 和 [恢复预设](examples/dng-cfa-restore.json)。
+
+### 3. JPEG ↔ JPEG XL：逐字节无损重构，而不是重新编码
+
+- **原始 JPEG 字节可逆**：严格模式把 JPEG 码流及其 reconstruction 数据无损封装进 JXL；再次解码回 JPEG 后，文件与压缩前逐字节相同，可直接用 SHA-256 核对，而不只是“视觉接近”或重新有损编码。
+- **两条路径严格分开**：普通 JXL 像素路径可做真正的像素无损编码（`lossless=true`，支持 8 位 Gray/LA/RGB/RGBA、质量与 effort 参数、data ICC 和资源预算）；字节重构路径只接受合法 JPEG 与原始字节保持，遇到缩放、裁剪、色彩转换或元数据剥离会直接拒绝，不会偷偷降级成像素重编码。
+- **官方 libjxl，独立校验**：使用官方 libjxl 0.13.0；没有 reconstruction 事件直接失败。正向重构与反向回读都由独立的解码器再验证，输出在提交前复核源文件和临时文件。
+- **适合保留母版**：想把 JPEG 放进更节省空间的 JXL 容器、但仍要求随时恢复出**原 JPEG 文件本身**时使用字节重构；需要改像素、改元数据或做彩色处理时改用普通 JXL 像素工作流。详见 [参数与错误码](docs/PARAMETERS.md) 和 [JXL 预设](examples/jxl-lossless.json)。
+
+### 4. 完整 libvips GUI：把 214 个原生动作和参数真正交到手上
+
+- **不是固定滤镜菜单**：随包 libvips 8.19.0 All 在运行库中枚举出 352 项原生操作；GUI 按单文件工作流开放 **6 组 23 个解码器、16 类 214 个动作、7 组 22 个原生输出**。可以按中文名、英文名、命令名搜索，再添加到操作链并调整执行顺序。
+- **每个动作都有自己的参数面板**：例如 `svgload` 的 `dpi`/`scale`、`gifload` 的 `page`/`n`、`tiffsave` 的压缩/预测器/分块/金字塔/SubIFD，以及几何、色彩、滤镜、频域、统计、矩阵、绘图和图层操作。必填项、默认值、单位和取值范围来自原生能力表；高级参数可留空让 libvips 自动选择，显式布尔 `false` 不会被吞掉，操作链可保存成带 schema 版本的 JSON 工作流。
+- **预览、预检、执行使用同一工作流**：编辑参数会更新动作页/输出页预览；快速预览用于即时看效果，精确预览执行真实导出、独立解码验证后再显示，JPEG 质量、透明背景、元数据和 ICC 路径都以实际分支为准。
+- **元数据与 ICC 策略不是事后猜的**：`jpegsave`、`pngsave`、`webpsave`、`tiffsave` 可独立选 Strip / Preserve / RemoveGps 和 Unmanaged / PreserveIcc / TagSrgb / ConvertSrgb。预检会核对输入布局和动作是否允许当前策略；不支持的组合返回 `unsupported_policy`，不会静默降级。详见 [libvips 使用指南](docs/LIBVIPS.md) 和 [参数与取值](docs/PARAMETERS.md)。
+- **边界也写清楚**：成对文件操作、OpenSlide 切片集、任意 `vips` 选项字符串和外部进程调用不开放；其他原生输出固定 Strip + Unmanaged。Deep Zoom 和无头 RAW 输出仅提供快速预览，完整能力以运行时 `imag2 doctor` 和工程契约为准。
+
+## 工作流与工程能力
+
+这些特色不是孤立按钮，而是共享同一个执行引擎：
+
+- **DAG 工作流**：一个输入可派生多个导出分支，参数化保存，旧 schema 自动迁移。
+- **安全提交**：源文件指纹复核、临时文件编码、独立解码/字节验证、无覆盖原子提交；失败不污染原片或已有输出。
+- **批量与恢复**：有界队列、内存准入、取消与失败隔离；CLI 支持 `--manifest` 和 `resume`，中断后继续未完成项，已完成项核对后跳过。
+- **桌面与 CLI 同源**：桌面负责浏览、编辑、预览和队列；命令行提供诊断、预检、批处理和结构化报告，适合脚本化。
 
 ## 快速开始
 
-Windows x64 便携包解压后直接运行 `imag2-desktop.exe` 或 `imag2.exe`，无需管理员权限。请保留同级的 `third_party/`、`licenses/` 和 `examples/` 目录。首次使用可运行：
+Windows x64 便携包解压后直接运行 `imag2-desktop.exe` 或 `imag2.exe`，无需管理员权限。请保留同级的 `third_party/`、`licenses/` 和 `examples/` 目录。
 
 ```powershell
 .\imag2.exe doctor
+.\imag2.exe doctor --gpu
 .\imag2.exe run --workflow examples/srgb-png.json .\photos --output .\converted --report report.json
 ```
 
-CFA 归档与恢复：
+CFA 归档、重新显影与恢复：
 
 ```powershell
 .\imag2.exe run --workflow examples/dng-cfa-jxl.json source.dng --output archived --report archive.json
@@ -30,7 +67,7 @@ CFA 归档与恢复：
 .\imag2.exe run --workflow examples/dng-cfa-restore.json archived\source_imag2_cfa.dng --output restored --report restore.json
 ```
 
-示例工作流在 [`examples/`](examples)，参数和边界见 [`docs/`](docs)，桌面操作见 [`apps/desktop/README.md`](apps/desktop/README.md)。
+更多可直接加载的工作流在 [`examples/`](examples)，包括硬件 AVIF/HEIC、DNG-JXL、JXL 无损、libvips 智能裁切和元数据/ICC 示例。桌面操作见 [`apps/desktop/README.md`](apps/desktop/README.md)。
 
 ## 从源码构建
 

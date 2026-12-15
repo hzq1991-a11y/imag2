@@ -1,0 +1,18 @@
+[package]
+name = "imag2-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+imag2-core.workspace = true
+imag2-engine.workspace = true
+imag2-adapters.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+image.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }

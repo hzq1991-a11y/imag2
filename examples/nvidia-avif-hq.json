@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "name": "NVIDIA AVIF · 高质量色度 10-bit 4:2:0",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"gpu","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"avif","quality":88,"bit_depth":10,"chroma":"cs420_hq","speed":"balanced"},
+      "metadata":"strip","color":"convert_srgb","backend":"nvidia","naming":"{stem}_hq10.{ext}"
+    }}}
+  ]
+}

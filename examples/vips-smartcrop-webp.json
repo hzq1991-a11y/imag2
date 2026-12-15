@@ -1,0 +1,41 @@
+{
+  "schema_version": 3,
+  "name": "libvips — 128px inverted WebP thumbnail",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "crop",
+      "inputs": ["source"],
+      "kind": {
+        "type": "operation",
+        "operation": {
+          "type": "vips",
+          "name": "smartcrop",
+          "args": {"width": "128", "height": "128", "interesting": "attention"}
+        }
+      }
+    },
+    {
+      "id": "invert",
+      "inputs": ["crop"],
+      "kind": {
+        "type": "operation",
+        "operation": {"type": "vips", "name": "invert", "args": {}}
+      }
+    },
+    {
+      "id": "thumbnail",
+      "inputs": ["invert"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "vips", "name": "webpsave", "args": {"Q": "85"}},
+          "metadata": "strip",
+          "color": "unmanaged",
+          "backend": "auto",
+          "naming": "{stem}_inverted_128.{ext}"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "name": "libvips · 缩小照片并转换为 sRGB，保留普通元数据",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "resize",
+      "inputs": ["source"],
+      "kind": {
+        "type": "operation",
+        "operation": {"type": "vips", "name": "resize", "args": {"scale": "0.5", "kernel": "lanczos3"}}
+      }
+    },
+    {
+      "id": "photo",
+      "inputs": ["resize"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "vips", "name": "pngsave", "args": {"compression": "4"}},
+          "metadata": "preserve",
+          "color": "convert_srgb",
+          "backend": "auto",
+          "naming": "{stem}_srgb.{ext}"
+        }
+      }
+    }
+  ]
+}

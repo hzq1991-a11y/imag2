@@ -1,0 +1,37 @@
+{
+  "schema_version": 3,
+  "name": "Web images — 2048px JPEG",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "resize",
+      "inputs": ["source"],
+      "kind": {
+        "type": "operation",
+        "operation": {"type": "resize", "width": 2048, "height": 2048, "fit": "inside", "upscale": false}
+      }
+    },
+    {
+      "id": "tone",
+      "inputs": ["resize"],
+      "kind": {
+        "type": "operation",
+        "operation": {"type": "gamma", "value": 1.0}
+      }
+    },
+    {
+      "id": "web",
+      "inputs": ["tone"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "jpeg", "quality": 88, "background": [255, 255, 255]},
+          "metadata": "strip",
+          "color": "unmanaged",
+          "backend": "auto",
+          "naming": "{stem}_web.{ext}"
+        }
+      }
+    }
+  ]
+}

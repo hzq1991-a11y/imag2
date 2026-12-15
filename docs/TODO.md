@@ -1,0 +1,390 @@
+# imag2 TODO
+
+配套：[路线图](ROADMAP.md)（为什么做、做到什么程度）与 [交接](../HANDOFF.md)（当前状态、怎么跑）。
+规则：一个任务一次提交/一次评审；每项都有可执行的验收；没有验收证据不勾选。
+优先级：**P0** 阻塞下一里程碑，**P1** 本里程碑内完成，**P2** 可延后。
+估时为单人 + AI 辅助的参考值（±50%）。
+
+## v27 · CFA 无损归档与自动解码（2026-12-15）
+
+- [x] 新增显式 `dng_cfa_jxl` 与 `dng_cfa_restore`、schema 4 迁移、桌面选项、两个随包预设。无压缩 16 位 2×2 Bayer 经可逆奇偶行列重排后由 libjxl 单通道无损编码；归档含原片和归档 SHA-256 校验。兼容的 imag2 CFA 归档无需手动解包：显影/缩略图/工作流预览自动在内存解码，损坏或外部不兼容格式明确拒绝。
+- [x] 原片压缩、自动重新输入、快速与精确预览、8 位 sRGB 导出、恢复逐字节一致与损坏拒绝覆盖在 `dng_cfa_archive.rs`。v26 两份既有实验副本兼容；普通 LinearRaw DNG JXL 路径保持原规则。详见 [交接](../HANDOFF.md) 与 [DNG 说明](DNG-JXL.md)。
+- [ ] 后续可做流式解码/压缩以降低内存，以及兼容更多真实相机压缩布局；本版本仅支持未压缩 16 位经典 TIFF、单一 IFD0 Bayer、偶宽偶高。外部 Adobe/RAW 软件兼容仍未承诺；自定义归档不属于标准 DNG 允许列表。
+
+## v26 · 相机字段和压缩 CFA（2026-12-15）
+
+- [x] `inspect-dng --camera` 有界读取相机、曝光、白平衡、裁切与黑白电平。六机型 89 个字段与独立读取结果一致，默认结构报告不变。双端序、BigTIFF、非法字段、多主图有回归测试。[字段契约](COMPONENT-CONTRACTS.md)
+- [x] Pixel 4 XL 和 Pentax K-7 相机直出压缩 CFA 经独立解压对照、线性 RGB16 全图比较、绿色梯度定位与白平衡灰块测试。六份原片未变。[结果和复跑步骤](DNG-JXL.md#相机参数与压缩-cfa-实测v26)
+- [ ] 用独立显影器及有测量参考值的实拍色卡核对去马赛克、白平衡与场景色准。评估显式按 DefaultCrop 裁切的选项，保留现有全尺寸默认行为。选择性相机字段目前只供 CLI 检查，写回输出需另行定义字段、隐私与验证规则。
+
+## v25 · RGB16 输出嵌入 sRGB ICC（2026-12-15）
+
+- [x] 新增 `tag_srgb` 色彩策略：仅接受无 ICC 输入，不转换像素或位深，在保存时嵌入程序内置的 CC0 标准 sRGB ICC；libvips 要求最终为未编码 RGB/RGB16，已有 ICC、灰度或非 RGB 布局拒绝，JXL 与硬件 AVIF/HEIC 明确拒绝。DNG 显式转换链保留 Strip 限制。[16 位示例](../examples/dng-srgb16-tiff.json)改默认嵌入 sRGB ICC，`unmanaged` 仍可输出无 ICC。原生测试与实拍 DNG 回归验证 RGB16 样本逐值不变。
+- 相机直出压缩 CFA、白平衡和裁切对照、选择性读取已在 v26 完成，独立显影与色准余项见 v26。
+
+## v24 · DNG 方向和 16 位输出（2026-12-15）
+
+- [x] 修复方向 2、4、5、7 显影错误。未压缩和构造的 SOF3 CFA 各八种方向逐像素通过。[预览回归](../crates/imag2-app/tests/dng_orientation.rs)覆盖中文路径、源图、两种 TIFF 预览、旋正后裁剪、非法方向与半尺寸预算。
+- [x] 随包提供[16 位 sRGB TIFF](../examples/dng-srgb16-tiff.json)，验证桌面表单往返、实窗输出和四机型显影后的颜色转换。[精度与验证范围](DNG-JXL.md)和[实窗记录](DESKTOP-ACCEPTANCE.md)。
+- [x] 评估在不降位深的条件下为 RGB16 TIFF 嵌入 sRGB ICC；由 v25 的 `tag_srgb` 实现。
+
+## v23 · WebP、PNG 与实窗列表（2026-12-15）
+
+- [x] 加快大图 WebP 和 PNG 的列表预览。四张图经五轮服务测试，两个版本各做三轮首屏和滚动窗口验收。补充旋转、ICC、透明度和预算测试，四组成品逐字节一致。见[基准](BENCHMARKS.md)与[交接](../HANDOFF.md)。
+- [ ] 扩充不同照片、透明 WebP 和交错 PNG 的实窗样本，支持其他 DPI 的行识别。M3-02 仍需拖放和编辑后预览更新的实窗证据，屏显间隔另测。
+
+## v22 · DNG 普通导出与缩略图（2026-12-15）
+
+- [x] 复现并修复打包版 vivo CFA 只能浏览、普通导出失败的问题。独立桌面和随包 CLI 已实测，七种输出及中文路径通过。[报告与实窗](../HANDOFF.md)
+- [x] 优化短边受限的 JPEG 解码、JXL DC 缩略图、无 ICC 的 sRGB 显示和 DNG 源图复用。新增[跨格式基准](BENCHMARKS.md)和像素、预算、方向及缓存回归。
+- [x] 首轮 WebP/PNG 列表与窗口计时见 v23。压缩 CFA 副本、旋转 DNG、四机型显影后转换对照和 16 位输出见 v24。相机原生压缩及元数据待办移至 v24。
+
+## v21 · 批处理恢复、性能基准与端到端回归（2026-12-15）
+
+- [x] **M6-04 可恢复批次清单（CLI）**：`imag2 run --manifest batch.jsonl` 创建独占 JSONL 清单并记录工作流、绝对路径、调度参数与每项输出；`imag2 resume batch.jsonl` 核对源与已完成输出后只执行未完成项。记录采用哈希链校验，提交前同步写入 `prepared` 摘要、成功后写 `succeeded`，提交仍为无覆盖重命名。尾部未写完末行会截断，其余损坏或外部修改会报错。实际杀进程、重复恢复与占位保护由 [恢复回归](../crates/imag2-app/tests/recovery.rs) 和 [隔离进程脚本](../scripts/resume_smoke.py) 验证；限制见 [恢复说明](RECOVERY.md)。桌面暂未接入清单入口。
+- [x] **M6-05 批处理性能基准**：新增 [批处理基准示例](../crates/imag2-app/examples/batch_benchmark.rs)，分离导入、规划、执行与提交并记录每任务微秒耗时、准入估计与进程工作集峰值，覆盖 8 张真实 5K JXL、1000 张合成小图、混合及取消。三轮数据、瓶颈结论与边界见 [BENCHMARKS](BENCHMARKS.md) 和 `out/v21-bench/`。
+- [x] **X-01 提交门**：v21 执行 fmt、严格离线 Clippy 与全量含 ignored 测试，结果见 [HANDOFF](../HANDOFF.md)；作为持续门禁后续继续执行。
+- [x] **X-02 端到端脚本**：`python scripts/e2e.py`（`scripts/e2e.ps1` 转发）在隔离目录自建 JPEG→JXL→JPEG 严格重构、混合失败批次与 DNG 双预检，输出机器可读报告；最新随包报告见 [e2e 报告](out/v21-e2e/run-512vuz2x/report.json)。本机 PowerShell 执行策略拒绝未签名 ps1 时直接运行 Python 入口。
+
+## v20 · AVIF 和 DNG 预览（2026-12-15）
+
+- [x] 无附件 AVIF 在 nclx 与序列一致为 2/2/2 时支持快速与精确预览，拒绝颜色和范围冲突，输出严格验证不变。双厂商 PNG 完整输出一致。[验证记录](../HANDOFF.md)
+- [x] DNG 优先内嵌 JPEG，无可用候选时使用 LibRaw 快速显影并转 sRGB。无内嵌图的 vivo CFA、中文路径、内存上限、缓存和已有 Sigma 路径均通过。两张用户原图已在隔离解压版确认缩略图与大图。
+- [x] 新增 [同图显示与精确导出基准](BENCHMARKS.md)，修复首次硬件精确预览回读后缓存未命中。完整回归 460 项通过。
+- [ ] 补充更多第三方 AVIF 及真实照片多轮延迟，验证 v19 的普遍性能预算。压缩 CFA、旋转与颜色对照见 v24。
+
+## v19 · libvips 策略扩展与路径统一（2026-12-15）
+
+- [x] libvips 原生 `jpegsave` / `pngsave` / `webpsave` / `tiffsave` 接入共享的有界元数据与 ICC 策略（Strip / Preserve / RemoveGps 与 Unmanaged / PreserveIcc / ConvertSrgb）。输入布局、目标容器、TIFF 复合选项和动作白名单由 `vips/policy.rs` 在预检与执行期统一检查；不支持组合报告 `unsupported_policy`，不静默降级。
+- [x] libvips 快速与精确预览统一为“先执行原操作，再做显示色彩转换”。新增 P3/gamma 顺序回归与 JXL/原生跨路径测试，覆盖 Orientation/GPS/ICC、原生四格式 P3 与拒绝边界。
+- [x] `imag2_core::native_path` 统一 Windows 路径边界与界面显示（含 UNC、扩展路径、非配对代理码元），保留 URL 文本；CLI、桌面与各适配器不再混出两种分隔符。批次计划共享源路径索引，快速预览缓存以原始路径字节作为键，避免非配对码元路径碰撞。
+- [x] 复核修复两项稳健性缺口：`validate_plan` 的当前源保护现在同时比较 canonicalize 结果，拒绝经 `..`/符号链接/短名别名覆盖当前源；经典单图 TIFF 的默认 `strip + unmanaged` 也会清理并独立验证 TIFF 目录标签，避免 libvips 合成的 Software/Description 等残留。两项均有回归测试，复杂 TIFF（pyramid/subIFD/BigTIFF/properties）保留编码器目录并在验证说明中标注。
+- [x] 示例 `vips-photo-srgb.json` 与发布包清单、START 说明、README/HANDOFF/参数与契约文档已更新；严格 Clippy、全量含 ignored 测试与打包脚本测试通过，最终测试数见 HANDOFF。
+- [ ] 补齐第三方/真实相机样本的元数据与 ICC 兼容矩阵：多页/子 IFD TIFF、CMYK/HDR/16 位输入、损坏 EXIF/GPS、XMP 超长或奇怪 XML；当前以有界解析器和预检拒绝为主，尚未做大规模真实样本对照。
+- [ ] 为硬件/原生/普通管线补充同一图片的预览与精确导出像素差值及耗时基准，明确各路径的视觉容差和性能预算。
+- [ ] 评估后续增强：跨任务复用同源文件已解析的元数据/ICC（按内容指纹失效）、PreserveIcc 快速预览的惰性颜色管线（避免全尺寸重导入）、选择性元数据/输出 profile 策略，以及真实桌面窗口的策略拒绝与路径显示验收。
+
+## v18 · 量化扩展到 HEVC/Intel 与硬件元数据/ICC（2026-12-15）
+
+- [x] `quantization=standard|iq|iq_plus` 覆盖 AVIF 与 HEIC，原生 NVIDIA 与 Intel 均接入。NVIDIA HEVC 用 AQ4 / 32×32 Delta QP，Intel HEVC 用 4×4 ROI Delta QP，Intel AV1 用 64×64 七档分段；FFmpeg 兼容桥只允许标准模式。实现与验证串见 [GPU 直连](GPU-DIRECT.md)。
+- [x] 硬件导出的 AVIF/HEIC 支持 `metadata=strip|preserve|remove_gps`（本项目布局的 EXIF/XMP）与 `color=unmanaged|preserve_icc|convert_srgb`（RGB ICC）。`bmff.rs` 写回规范 `meta` 并重建 `iloc`/`cdsc`/`colr`，写后独立读回逐字节核验；解码到 PNG/JPEG 沿用同一策略。第三方 HEIC 的受限 RGB ICC 保留已由 CLI 实测。
+- [x] 新增 2 项 `bmff` 单元测试与 96 组 `hardware_v18_quantization_metadata_matrix`（两厂商 × 两格式 × 三档量化 × 4 种 8/10 位/色度采样 × 保留/Strip 策略）。全工作区含 ignored 440 项通过，fmt、严格 Clippy、CLI/桌面 Release 与测试包通过。
+- [ ] HEVC/Intel IQ/IQ+ 的独立照片、文字与截图画质/体积评测；当前只证明模式真实生效、可往返与元数据/ICC 正确，不宣称普遍画质收益。
+- [ ] 补充 HEIC/Intel 量化控件的实际窗口点击验收，以及第三方 HEIC ICC 的永久硬件回归测试（当前为 CLI 端到端与解析器测试证据）。
+
+## v17 · IQ 自适应量化（2026-12-15）
+
+- [x] 原生 NVIDIA AV1 的 IQ（Spatial AQ 4）和 IQ+（64×64 自定义 Delta QP Map）。8/10 位显存直通整帧、裁剪、裁剪加旋转与主机对照逐字节一致。验收见 [HANDOFF](../HANDOFF.md)。
+- [x] `out/v17-check/check.py` 已交付，已用 v16 跑通 16 组基线（`out/v17-check/20261215-011742-058914/results.json`）及全组合 32 组基线（`out/v17-check/20261215-011821-340501/results.json`，7.686 s）；`--full` 对 v17 为 64 对，同体积插值边界已做内存测试。
+- [x] v16 默认 32 组双哈希一致。[64 对画质、体积与耗时](BENCHMARKS.md)、437 项工作区测试、[测试包](../out/imag2-v17-windows-x64-test.zip)、[5K 解压验收](../out/v17-portable/report.json) 和 [实窗精确预览](../out/v17-ui-ri408f8_/output.png) 完成。
+- [ ] 扩大独立照片、文字和截图样本，针对 IQ 的 P010 Q88 下降样本复核，并在其他驱动和显卡上验证探针与直通。
+- [x] v18 已将量化模式扩展到 HEVC 与 Intel；独立画质评测仍待做，见 v18 节。
+
+## v16 · 感知画质第一步（2026-12-15）
+
+- [x] 8/10 位 AVIF 与 HEIC 选配 `cs420_hq`，支持原生 NVIDIA、Intel 和 NVIDIA FFmpeg 桥。桌面预设往返、精确预览、直通和旧版哈希通过，[对照结果](BENCHMARKS.md)。
+- [x] 量化与采样独立。v17 已交叉复测 NVENC AV1、两种采样和两档质量；v18 扩展 HEVC/Intel 模式，独立画质评测仍待做，见 [原型数据](../out/iq-probe/scores.json)。
+
+## v15 · 大图性能与工作流退出（2026-12-14）
+
+- [x] CLI 与桌面按可用 CPU 选择线程，共享预算 4096 MiB。145 张 5K JXL 实际转 JPEG、NVIDIA AVIF、无损 JXL 全部成功，见 [基准](BENCHMARKS.md)。
+- [x] 选中图复用解码帧、RGB8 快速预览、ICC 校验复用、NV12/P010 运行时 AVX2 分派和标量对照测试。
+- [x] 未命名工作流正常关窗保存草稿并在下次启动恢复。[实窗恢复缩放动作](../out/v15-ui-pj_n1sm2/actions1.png)，另有冲突、损坏、保存期间编辑回归。
+- [ ] GPU 缩放与调色、高位深及 HDR、显示器 ICC 软打样。补充已命名文件另存后退出与版本冲突的实窗验收。
+
+## v14 · 图标与运行库精简（2026-12-14）
+
+- [x] 使用 flux-operator.svg 生成桌面程序图标，实窗确认标题栏和精简后的关于页。
+- [x] 移除发布程序的 raster 回退，保留测试对照和独立严格重构。清单减少 7 个 DLL，实测数据和隔离验收见 [交接](../HANDOFF.md)。
+- [ ] 在未安装开发工具的普通用户环境复核安装、显示与缺库恢复，完成第三方许可和图标来源审计。
+
+## v13 · libvips All 与分类扩展（2026-12-14）
+
+- [x] 默认查找、依赖补装、目录生成和便携包统一使用官方 x64 All 8.19.0。归档哈希、四个模块的真实解码和便携包结果见 [交接](../HANDOFF.md)。
+- [x] 原生工作流共 23 个输入、214 个动作和 22 个输出。新增正逆 FFT 和四个依赖 FFT 的动作。`vips_actions` 全目录实跑通过。
+- [x] 十种新增输出通过精确预览、中文路径导出和重新导入，五种做了无损像素比对。桌面输入与输出分类仅筛选，输出参数和命名区各自滚动。实窗完成 JPEG XL 搜索及精确预览。全量 420 项、严格 Clippy、fmt、4 项打包测试通过。
+- [ ] 多文件图层、动画时序及原生扩展的元数据保留。补充相机 RAW 机型样本与非 ASCII 系统临时目录的 NIfTI 兼容方案。详见 [能力边界](LIBVIPS.md)。
+
+## v12 · Windows 启动与 libvips 工作流（2026-12-14）
+
+- [x] GPUI 主程序改为 Windows GUI 子系统，CLI 保留控制台。打包脚本及 ZIP 内 PE 复核分别为 2 和 3。
+- [x] 12 种文件解码、16 类 208 个原生动作、4 组 12 种文件编码接入工作流和参数编辑器。界面可搜索、折叠高级参数、预览与保存。实窗截图与测试包哈希见 [交接](../HANDOFF.md)。
+- [x] `vips_actions` 逐项实跑，`native_file_savers_round_trip` 校验全部编码器与金字塔，`vips_native` 检查预览与无覆盖，JXL 内存图及 schema 迁移回归通过。全量 416 项通过，离线严格 Clippy 与格式检查通过。
+- [x] 更换运行库后核验四项依赖 `fwfft` 的操作，结果见 v13。其余后续工作列入 v13 待办。
+
+## M1 基线（已完成，勿重复实现）
+
+- [x] 六模块 workspace、schema v1、DAG 编译、能力注册、有界执行、原子提交、CLI、GPUI 桌面（2026-12-12 起为六页签）、raster/libvips/libjxl、DNG 预检、五份文档。
+- 证据：`cargo test --offline --workspace` 100 passed（M1 交付时 72，M2-01/导航壳后 100）；原生 2 passed；JPEG→JXL→JPEG SHA-256 相等。
+
+## M2 像素链路补全（P2 收尾）
+
+目标：两条后端语义一致；ICC/元数据不再一律拒绝；JXL 成为通用输出格式。
+出口：`ROADMAP.md` §5 M2 的 5 条。
+
+- [x] **M2-01 错误码目录**（P0，1d）— **已完成（2026-12-12）**
+  在 `imag2-core` 定义稳定 `ErrorKind`（`source_unreadable`/`unsupported_operation`/`unsupported_policy`/`unsupported_format`/`budget_exceeded`/`output_conflict`/`backend_unavailable`/`verification_failed`/`source_changed`/`source_protected`/`processing_failed`/`cancelled`/`io`/`json`/`backend_panic`/`collision_skip`/`invalid_request`），`engine::JobError.code` 携带该类型，CLI JSON 与桌面显示同一 code。
+  证据：`crates/imag2-core/tests/error_codes.rs` 18 项（逐 code 的 snake_case/序列化/取 kind）；`apps/cli/tests/diagnostics.rs` 2 项（全局失败 JSON code、干跑与执行同报 `unsupported_policy` 且退出码 1）；engine 26 项断言任务/计划级 code（source_changed 优先于执行期重探测、输出冲突、预算、验证失败）；`docs/PARAMETERS.md` §8 错误码表与旧码迁移映射；`cargo clippy --workspace --all-targets -- -D warnings` 通过。
+
+- [x] **M2-02 libvips sharpen**（P0，1–2d）— **已完成（2026-12-12）**
+  用 libvips 原生惰性图实现 `Operation::Sharpen`：逐通道 USM + 硬阈值，高斯核与 raster 的 `unsharpen` 对齐；没有直接调 `vips_sharpen`，因为它在 Lab L\* 上软阈值锐化且 sigma 上限 10，实测高频彩图只有 20.195 dB，无法满足 35 dB 门槛。取舍与公式见 [PARAMETERS](PARAMETERS.md) §2。
+  证据：`crates/imag2-adapters/tests/parity.rs`；滤波参数 324 组最差 90.787 dB（RGB/RGBA）、86.015 dB（灰度），max error 1；Alpha 逐像素不变；越界参数预检拒绝。
+
+- [x] **M2-03 操作语义矩阵测试**（P0，2–3d）— **已完成（2026-12-12）**
+  10 种操作 × raster/libvips × {RGB, RGBA, 灰度}；几何操作尺寸与像素完全一致；调色 ≤1 LSB；模糊/锐化用 PSNR 阈值。
+  证据：`crates/imag2-adapters/tests/parity.rs` 11 项（60 基础矩阵 + 324 滤波参数 + 几何变体 + 透明边缘 + 混合序列 + 非法参数 + 预算），`cargo test --offline -p imag2-adapters -- --include-ignored` 50 passed。真实 Lanczos 缩小的容差与透明限制已写入 [PARAMETERS](PARAMETERS.md) §2，没有声称普遍逐像素相等。
+
+
+- [x] **M2-04 ICC 读取与保留**（P0，2–3d）— **已完成（2026-12-12）**
+  JPEG APP2、PNG iCCP、TIFF tag 34675、WebP ICCP 有界提取；raster 编码器写入原始 ICC，libvips 使用 `icc-profile-data` blob + `keep=ICC`。普通元数据仍 Strip，无 profile 不补写，报告标注 `no-profile`。
+  证据：`tests/icc_raster.rs` 11 项，含两种 CC0 金样本的 32 个跨格式组合、16 个 strip 组合、16 个无 profile 组合、损坏/分段/预算/PNG 解压扩张与输出增长；`tests/icc_native.rs` 的 32 个原生跨格式组合与 GRAY 通道边界。输出独立读回 profile 逐字节相等。
+  文件：`src/icc.rs`、`src/raster.rs`、`src/vips.rs`、`tests/fixtures/icc/`（相对 `crates/imag2-adapters/`）。
+
+- [x] **M2-05 ICC 转换 sRGB**（P1，2–3d）— **已完成（2026-12-12）**
+  libvips 8.19.0 + LCMS 2.20 用 `vips_icc_transform`，relative colorimetric / BPC=false，转换发生在操作前。LCMS 先构造真实变换校验 TRC/LUT，拒绝静默 fallback；raster 继续明确拒绝转换。
+  证据：`tests/icc_native.rs` 7 项（含 CIEDE2000 公式公开参考值测试），512 个独立解析参考色块 ΔE2000 中位数 **0**、最大 **0.545060**；输出 sRGB 色度矩阵、重复转换、Alpha、不带 profile、真实灰度 profile、操作顺序与损坏 TRC 拒绝均通过。CLI `doctor` 实际显示 8.19.0 / LCMS 2.20 转换能力；桌面三种色彩策略与预设往返已有测试。
+  文件：`vips.rs`、`lib.rs`、桌面 `main.rs`、`docs/PARAMETERS.md`、`docs/COMPONENT-CONTRACTS.md`。
+
+- [x] **M2-06 元数据 preserve 与方向归一化**（P0，2–3d）— **已完成（2026-12-12）**
+  像素路径支持 `preserve`：双后端共用 `metadata.rs` 提取 EXIF TIFF payload、XMP XML 与 Photoshop/IPTC 原始块，像素编码后重写引擎临时容器并独立读回；`exif.rs` 有界校验 classic TIFF 并把主 Orientation 2..8 原位归一化为 1（无操作也改，缩略图方向不动）。WebP 无 IPTC 槽位、standalone EXIF→TIFF、复杂 TIFF 子 IFD 等组合预检拒绝 `unsupported_policy`。GPS 子 IFD 的受限删除已由 M2-07 开放。
+  验收：`tests/metadata.rs` 11 项 raster + 4 项 native（双端序 3×3 EXIF/XMP、3×3 XMP/Photoshop、JPEG→PNG→JPEG、Orientation=6 有/无 Rotate90、Strip 与 ICC 独立、坏 EXIF/重复/CRC/预算、9 MiB raw hex 扩张）；`tests/metadata_guards.rs` 4 项（SOS 后 APP1、JPEG 填充、XMP 属性预算、TIFF 头/目录重叠）。raster 方向像素误差 0；native 与独立 JPEG 解码参考最大通道差 **2**（阈值 3），EXIF/IPTC/XMP payload 逐字节一致。
+  文件：`src/metadata.rs`、`src/exif.rs`、`tests/metadata.rs`、`tests/metadata_guards.rs`、`tests/raster_pipeline.rs`、`tests/icc_raster.rs`、桌面 `main.rs`/`tests.rs`、`docs/PARAMETERS.md` §4、`docs/COMPONENT-CONTRACTS.md`、`examples/preserve-png.json`。
+
+- [x] **M2-07 remove_gps 决策与实现**（P1，3–5d）— **已完成（2026-12-12）**
+  实现最小 EXIF/TIFF IFD 编辑器：standalone EXIF 只接受已知指针无关字段，移除主 IFD 的 GPS 指针并原位稳定压缩目录，旧 next 四字节、目录尾与 GPS 子目录/外置值全部清零；其余外置 payload 偏移不变、entry 完整保留（含 inline padding），主 Orientation 归一化为 1。MakerNote/未知 LONG 或 IFD/缩略图与 image pointer/XMP/IPTC/Photoshop 即使无 GPS 也预检拒绝；TIFF 源复用 `gps_tiff.rs` 验证 root GPS 叶与 ICC/flat/pixel 区间别名后仅搬运保留字段。raster 与 libvips 共用该层，输出独立回读确认无 GPS 指针。
+  验收：`tests/metadata/gps.rs` 5 项（raster 4 + native 1）通过，含双端序 36 组 EXIF 转换（GPS 存储清零、其余 EXIF/ICC/像素一致）、双端序 TIFF 往返、24 组 TIFF 别名/未知指针/预算拒绝、16 组无 GPS 合法组合；`apps/cli/tests/diagnostics.rs` 新增混合批次成功/拒绝隔离与源文件不变检查。不承诺清除 XMP/IPTC/自由文本等不透明位置载体，扩展仍归 M6-01。
+  文件：`crates/imag2-adapters/src/exif.rs`、`src/exif/gps.rs`（新）、`src/metadata/gps_tiff.rs`（新）、`src/metadata.rs`、`src/raster.rs`、`src/vips.rs`、`tests/metadata/gps.rs`（新）、`apps/cli/tests/diagnostics.rs`、桌面 `main.rs`/`tests.rs`、`examples/remove-gps-png.json`（新）。
+
+- [x] **M2-08 JXL 像素编解码**（P1，3–4d）— **已完成（2026-12-12）**
+  新增 `EncoderConfig::Jxl { quality, lossless, effort }`（`quality` 1..100、`effort` 1..9）与 libjxl 普通像素编解码，与严格 JPEG 重构路径彻底分离：`jxl/pixels.rs` 只依赖 header 的 `inspect` 预检（8-bit `Gray`/`GrayAlpha`/`RGB`/`RGBA`、单帧、非 premultiplied、无 spot/depth/extra channel），`decode` 直接返回 `DynamicImage`+data ICC，`encode` 直接吃 RGBA 缓冲；中间不经过 PNG/TIFF，解码结果经内存 `vips_image_new_from_memory_copy` 交给 libvips 惰性图，或交给 raster 后端。色彩三策略：`unmanaged`、`preserve_icc`（要求 data ICC 与 original ICC 逐字节一致，否则明确 `unsupported_policy` 并提示改 `convert_srgb`）、`convert_srgb`（复用 vips+LCMS）。普通像素 JXL 首版只允许 `metadata=strip`，不搬运 JXL box 元数据。无 libjxl 时普通像素请求返回带权威路径的 `backend_unavailable`，不静默回退像素后端；无关像素任务不加载 libjxl。普通 JXL 预览复用「真实导出→显示 sRGB」，`PreviewService` 修订号升为 `export-then-srgb-rgba-v2-jxl`。
+  验收：`crates/imag2-adapters/src/jxl/pixels` 12 项（6 纯 Rust + 6 原生）含 C 结构体逐字段偏移、透明像素 RGB 保留、有损 quality 排序与 alpha 逐样本无损、Gray/LA + GRAY ICC、linearRGB original ICC、XYB→sRGB DATA ICC、Orientation 6、header-only inspect 与截断/重复 jxlc/尾部 box 拒绝、16-bit/float/animation/premultiplied/双 alpha 预检拒绝；`crates/imag2-app/tests/jxl_pixels.rs` 4 项（缺 DLL 隔离、native 与 raster 两条内存路径 + crop/rotate/flip 像素 oracle、P3 ICC 经 JXL 往返 + 预览命中、策略/预算/严格重构隔离）。真实 5K 语料：`5k_jxl/03439_sunsetofthegods_5120x2880.jxl` 解码并缩至 2048×1152 输出 PNG 用时 680 ms（execute 548 ms，峰值 924 MB）；无损重编码 5120×2880 用时 1.23 s 并逐 RGBA 样本（含 alpha=0 的隐藏 RGB）与 data ICC 全等（峰值 1.63 GB）。内存估算按实测校正为 JXL 编码 104 B/输出像素 + 192 MiB 固定开销，因此 5K JXL 编码需 `--memory-mb 2048`。
+  文件：`crates/imag2-core/src/lib.rs`、`crates/imag2-adapters/src/jxl.rs`、`src/jxl/pipeline.rs`（新）、`src/jxl/pixels.rs`（新）、`src/jxl/pixels/tests.rs`（新）、`src/vips.rs`、`src/vips/pixels.rs`（新）、`src/raster.rs`、`src/raster/pixels.rs`（新）、`src/lazy.rs`、`src/lib.rs`、`crates/imag2-engine/src/registry.rs`、`crates/imag2-app/src/preview.rs`、`crates/imag2-app/tests/jxl_pixels.rs`（新）、`apps/desktop/src/forms.rs`、`docs/PARAMETERS.md`、`examples/jxl-lossless.json`（新）。
+
+- [x] **M2-09 schema v2 与迁移**（P0，2d）— **已完成（2026-12-12）**
+  `SCHEMA_VERSION` 升到 2；`core/workflow_migration.rs` 提供 v1→v2 迁移（只改版本号，v1 的 encoder 允许列表逐项校验，v1 出现 `jxl` 直接拒绝，未来版本与未知字段继续拒绝且不默认当前版本）；`app::load_workflow` 在编译前调用迁移并保留 BOM/4 MiB 限制。顺带堵住 serde internally-tagged 单元变体（`source`/`grayscale`/`webp_lossless`/`tiff`/`jxl_to_jpeg`）静默忽略未知字段的漏洞。
+  验收：`crates/imag2-core/tests/workflow_migration.rs` 6 项、`crates/imag2-app/tests/workflow_migration.rs` 4 项（含全部 7 个示例经 app 加载编译）；桌面表单新增独立 Jxl 与三参数、7 格式往返、普通 Jxl 的 metadata 只允许 `strip` 且三种色彩策略均可选、不静默改写策略。
+  文件：`crates/imag2-core/src/lib.rs`、`crates/imag2-core/src/workflow_migration.rs`（新）、`crates/imag2-core/tests/workflow_migration.rs`（新）、`crates/imag2-app/src/lib.rs`、`crates/imag2-app/tests/workflow_migration.rs`（新）、`crates/imag2-app/tests/application.rs`、`apps/desktop/src/{forms.rs,form_tests.rs,main.rs,tests.rs}`、`examples/*.json`。
+
+- [x] **M2-10 文档与能力同步**（P1，1d）— **已完成当前能力复核（2026-12-12）**
+  更新 `PARAMETERS.md` 操作/编码/策略矩阵、`COMPONENT-CONTRACTS.md` ICC/元数据结论、`README.md` 组件状态、`doctor` 文案。
+  验收：本轮修改前 `cargo test --offline --workspace -- --include-ignored` **194 passed / 0 failed / 0 ignored**；逐项核对 README 已开放能力均有测试或运行时探测对应。`doctor` 实测 libjxl 0.13.0 / libvips 8.19.0 / LCMS 2.20；JXL 像素与 DNG/GPU/HEIF 继续按不可用描述。修正双后端“同一结果”的过强措辞，并统一 standalone EXIF GPS 指针目录角色；后续功能落地时继续同步矩阵。
+
+## M3 桌面工作台（P1/P5 桌面部分）
+
+目标：预览、缩略图、完整操作编辑、预设库、失败重试。
+出口：`ROADMAP.md` §5 M3 的 4 条。
+
+- [x] **M3 导航壳：顶部六页签**（2026-12-12，X-04 记录）— 输入 / 动作 / 输出 / 状态 / 设置 / 关于，每页只渲染当前内容；输入→动作→输出→状态提供上一步/下一步，空输入禁止继续；预检、执行、失败自动切到状态页；设置页承载调度与导入限制（后端线程显示启动时固定值），关于页显示运行时组件探测结果。
+  证据：`apps/desktop/src/tests.rs` 12 项无窗口测试（含 `six_tabs_follow_the_batch_workflow_without_advancing_empty_input`、`processing_opens_status_while_background_editing_tasks_preserve_navigation`、`backend_thread_startup_setting_accepts_only_supported_limits`）；实际窗口验收截图 `out/gui-acceptance/*.png`，从界面完成 1 项真实转换（`converted2/input_web.jpg`，184,380 B，成功）。预览与缩略图仍是 M3-01/02，未包含在本项。
+
+- [x] **M3-01 预览服务**（P0，3–4d）— **已完成（2026-12-12）**
+  `PreviewService` 先通过原工作流分支真实导出，再经同一后端缩小显示；PreserveIcc 的导出像素在显示前由 LCMS 转 sRGB。源内容/完整工作流/分支/尺寸/后端及 LCMS 版本/调度限制纳入键；默认 512 MiB 磁盘 LRU（API 可配置）、目录 OS 租约、并发去重、单渲染准入、源发布前复核、取消及损坏恢复。桌面只在独立预览线程请求并转换 RGBA→BGRA。
+  验收：`crates/imag2-app/src/preview/tests.rs` **12 项通过（含 2 个 ignored 原生/24MP 项）**，覆盖真实 JPEG 质量/背景、EXIF 方向顺序、策略/操作/源/尺寸/分支/版本失效、预算与中间放大拒绝、去重/失败/取消、源中途变化、跨重启 LRU、目录租约、坏像素/超大头、P3 显示/Alpha。24MP 合成 JPEG 的服务命中 10 次均 <100 ms；计时边界与实测数值见 [BENCHMARKS](BENCHMARKS.md)。
+  文件：`crates/imag2-app/src/preview.rs`、`src/preview/tests.rs`、`apps/desktop/src/preview.rs` 与 `main.rs`。精确预览仍会真实全尺寸导出。快速预览（M3-01b）直接解码显示，不写文件。DNG 内嵌图见 M4-10，硬件格式见 M5。
+
+- [x] **M3-01b 快速显示预览（用户反馈“预览太慢”）** — **已完成（2026-12-12）**
+  新增 `PreviewService::render_interactive` 与 `ProcessingBackend::preview_pixels`：直接解码、按序应用操作并把最终显示缩放追加到同一原生图，返回 sRGB RGBA8；不编码容器、不写临时文件、不做输出验证。32 MiB/96 项内存 LRU 按文件长度/修改时间、工作流、分支、边长与调度限制失效，`refresh_interactive`/界面“刷新”强制重解码。桌面增加“快速 / 精确导出”切换，精确路径保留真实导出与验证，界面明确标注快速结果不模拟压缩。
+  验收：5K JXL 12 张冷缓存，精确 96 边中位 1,272 ms → 快速 454 ms（2.8×）；精确 1024 边 4,852 ms → 快速 451 ms（10.8×）；快速热命中 0.3 ms。窗口实测快速首次 497 ms、切图 449 ms、切回 0 ms；精确窗口内 1,364 ms。数据见 [BENCHMARKS](BENCHMARKS.md)，截图 `out/m3-accept/04`–`08`。
+  文件：`crates/imag2-app/src/preview/interactive.rs`、`crates/imag2-core/src/lib.rs`、`crates/imag2-adapters/src/{preview.rs,jxl/pipeline.rs,raster.rs,vips.rs,lazy.rs}`、`apps/desktop/src/{preview.rs,main.rs}`。
+
+- [ ] **M3-02 输入区缩略图与拖放**（P0，3–4d）— **已接入，余项待验收**
+  已有虚拟可视行列表、96 边异步缩略图、1024 边选中工作流预览、拖放同一导入路径与递归开关、源尺寸/格式/位深/Alpha 信息；200 ms 编辑防抖、过期 generation 拒绝、最多 32 待办/64 项缩略图状态（含失败）、淘汰释放 GPUI 图像；主任务期间取消预览并暂停新调度。输入状态筛选已实现：全部 / 预览就绪 / 预览失败 / 待处理，按缩略图结果过滤但保留原始输入索引，选中项与“移除选中”不因过滤漂移。
+  证据：桌面新增 **状态筛选、可见行队列、离屏裁剪、旧响应/取消、缓存上限、BGRA/Alpha、独立缩略图工作流、Unicode 拖放递归/数量** 等无窗口测试；当轮桌面合计 47 项通过（M3-07 后 56 项）。145 张真实 5K JXL 窗口截图 `out/m3-accept/03-input-filter.png` 显示筛选栏与 7 行真实缩略图；500 张 24MP 合成语料路径导入中位 **36.6 ms**。2026-12-13 新增 `scripts/desktop_scroll_benchmark.py`，用 GPUI 内置 `ZED_MEASUREMENTS` 记录完整 draw/平台提交/arena 清理，不需新增 crate；两轮真实窗口往返、连续包络 **2,557 帧，p50 5.7715 / p95 6.2047 / p99 7.9653 / max 10.4705 ms，≥16 ms 为 0**，首末行截图已复核、源哈希不变、正常退出。报告与人工复核见 `out/m3-scroll-final2/`，计时边界见 [BENCHMARKS](BENCHMARKS.md)。**已通过 UI 帧工作预算；实际屏显间隔仍未测**。拖放与编辑后预览更新已有代码/测试、未单独截图，因此整体保持未勾选。
+  文件：`apps/desktop/src/main.rs`、`src/preview.rs`、`src/tests.rs`；逐项窗口清单见 [DESKTOP-ACCEPTANCE](DESKTOP-ACCEPTANCE.md)。
+
+- [x] **M3-03 操作区补齐**（P0，3–4d）— **已完成（2026-12-12）**
+  十种操作全部可编辑（crop/brightness/contrast/gamma/blur/sharpen 新增）；按“几何与尺寸 / 颜色与明暗 / 细节与滤镜”分类选择，枚举值下拉，数值带范围提示；参数非法时卡片标红并禁用预检/开始；卡片可折叠、可用 ↑ / ↓ 或拖拽标题排序。
+  证据：`apps/desktop/src/forms.rs`（表单描述与校验）、`controls.rs`（下拉/数值控件）、`form_tests.rs` 8 项（参数往返、非法值、未知选项、排序）；实际窗口截图 `out/ui-acceptance/02-actions.png`、`03-sharpen-added.png`。
+
+- [x] **M3-04 输出区动态参数**（P1，2d）— **已完成（2026-12-12）**
+  格式改为下拉，切换时只显示该编码的参数并保留各格式已填值（JPEG 质量与背景 RGB、PNG 压缩、JXL effort）；命名模板实时预览复用引擎 `render_name`；后端与冲突策略改为下拉并带说明；2026-12-12 随 M2-04/05 开放三种 ICC 色彩策略，随后 M2-06 增加 Strip / Preserve 普通元数据下拉；切格式与预设往返保留选择。
+  证据：`apps/desktop/src/forms.rs`、`form_tests.rs`（编码往返与命名向量）；`imag2-engine` 导出 `render_name` 供前端共用；实际窗口截图 `out/ui-acceptance/04-output.png`。
+
+- [x] **M3-05 预设库**（P1，2–3d）— **已完成（2026-12-13）**
+  应用数据目录（`%APPDATA%\imag2\presets`）内的列表/新建/重命名/删除/导入导出；保留文件对话框兼容。
+  验收：`crates/imag2-app/tests/presets.rs` **11 项通过**（不覆盖、损坏隔离、v1 迁移、Unicode、遍历/设备名拒绝、4 MiB 边界），桌面 helper 3 项通过。实际窗口已在隔离应用目录逐项点击 新建/重命名/导出/导入/加载/删除二次确认（截图 `out/m3-followup/03`–`09`）；键盘-only 路径归 M3-09。
+
+- [x] **M3-06 队列与报告操作**（P1，2d）— **已完成（2026-12-13）**
+  单项重试、打开输出目录、报告查看/复制、失败原因复制；取消后保留成功项。
+  验收：`imag2_engine::plan_job_retry` 从原 `BatchPlan` 重建单项子计划（保留 job_id/input_index/operations/export/实际输出/scheduler/output_root/source_keys，不重渲染名称），只接受 `previous` 中 Failed 项；新尝试重新 fingerprint/probe/estimate（可修复源），已选后端固定，输出被占用记 `output_conflict` 失败、不换编号。引擎 6 组 + app 1 组 + 桌面真实 worker 1 项测试；实际窗口：mixed 批次 1 成功 1 失败 → 修复源 → 只重试失败项成功、成功输出 SHA-256 不变、两份报告可切换；截图 `out/m3-followup/`。`LazyJxlBackend` 的 OnceLock 失败缓存意味着补装 DLL 后通常要重启。
+
+- [x] **M3-07 工作流打开/保存与最近文件**（P2，1–2d）— **已完成（2026-12-13）**
+  标题栏合并软件信息与窗口按钮，流程页签右侧提供工作流文件名、打开、保存、另存为。动作页提供编辑分支切换与最近 10 项。未保存修改在打开其他文件、加载库内预设和关闭窗口前提示“保存后继续 / 放弃修改并继续 / 取消”。[两行布局实窗验收](DESKTOP-ACCEPTANCE.md) 已通过。
+  验收：`WorkflowFileStore` 复用 `load_workflow`（BOM、4 MiB、v1 迁移与完整 DAG 校验）；`open` 在加载前后复核原始文件字节 SHA-256，`save` 对新文件 create-new，对已有文件只接受打开/上次保存的 revision 并原子替换，外部修改、删除、目录与 Windows junction 均拒绝为 `output_conflict`；最近记录损坏或不可写只产生诊断，不阻断打开保存。`crates/imag2-app/tests/workflows.rs` **12 项**、桌面 `document_graph` **5 项**与 `document` **4 项**通过；打开失败或当前界面不支持的编码保留原文档。实际窗口（隔离 `APPDATA`/`LOCALAPPDATA`）验证：打开后显示“已保存”，添加动作后显示“未保存修改”，关闭请求出现三按钮确认，选择放弃后正常退出；确认横幅展开时内容区裁剪不压底栏；截图 `out/m3-document/01-open.png`–`06-banner-clipped.png`。仍未窗口验收：最近列表点击、另存为与外部修改冲突提示。
+
+- [x] **M3-08 桌面验收清单与基准**（P0，1d）— **文档、服务基准与窗口帧工作测量已交付（2026-12-13）**
+  [DESKTOP-ACCEPTANCE](DESKTOP-ACCEPTANCE.md) 已逐项区分自动化证据与实际窗口待办；[BENCHMARKS](BENCHMARKS.md) 记录服务冷生成/磁盘命中，以及 500 图实际窗口两轮滚动的硬件、尺寸/DPI、原始样本、连续采样边界与首末行人工复核。源清单、日志、脚本快照、机器报告与人工复核在 `out/m3-scroll-final2/`。UI 帧工作预算通过，实际屏显间隔未测；其余 M3-02 窗口项继续按清单验收。
+
+- [ ] **M3-09 可访问性与文案**（P2，2d）
+  键盘导航、焦点顺序、控件标签；中文文案统一（去英文残留）。
+  验收：仅键盘可完成一次完整批处理。
+
+## M4 DNG 写入器（P3）
+
+2026-12-13 完成限定子集。见 [支持矩阵、命令与验证报告](DNG-JXL.md)。12 种合成布局、单条拆分、真实 Sigma sd Quattro 12 位原片和外部 TIFF 读取器均通过。未做桌面实窗点击和 Adobe 软件兼容性验收。
+出口：`ROADMAP.md` §5 M4 的 5 条。
+
+- [x] **M4-01 合成 DNG 构造器**（P0，3–4d）
+  测试内生成未压缩 LinearRaw DNG，含双端序、Exif/GPS/预览 IFD。未压缩 tile 仅做拒绝测试。JPEG tile 见 M4-11。
+  验收：构造器输出能被现有 `inspect_dng` 判定 eligible；可作为回归基线。
+  文件：`crates/imag2-adapters/tests/dng_fixtures/mod.rs`。
+
+- [x] **M4-02 TIFF/DNG 写入框架**（P0，4–6d）
+  标签写入、IFD 排序、偏移重算、SubIFD/Exif/GPS 复制、未知标签保留；写入前做全量布局规划，避免回填失败。
+  验收：写出的最小 DNG 可被 `inspect_dng` 读取且标签值一致；偏移越界被测试捕获。
+  文件：`crates/imag2-adapters/src/dng/writer.rs`（新，必要时拆模块）。
+
+- [x] **M4-03 未压缩透传重写**（P0，3–4d）
+  不改压缩与像素，仅重排容器与偏移；输出像素字节与原条带完全一致。
+  验收：8/16-bit、双端序样本逐字节一致；源文件不变。
+  文件：`writer.rs`、`tests/dng_roundtrip.rs`。
+
+- [x] **M4-04 52546 编码**（P0，5–7d）
+  未压缩 LinearRaw RGB 8/12/16 位条带由 libjxl 无损编码，写 52546 和 1.7.0.0，重建条带表，保留黑白电平、矩阵和码值。未压缩 12 位限偶数宽。
+  验收：解码回条带逐样本一致；`inspect_dng` 对输出的 photometric/bit depth 判定正确。
+  文件：`writer.rs`、`jxl.rs`（复用编码封装）。
+
+- [x] **M4-05 元数据、预览与未知 IFD**（P0，3–5d）
+  复制原 IFD 元数据；预览 IFD 原样保留（重写偏移）或明确丢弃并记录；禁止悬空指针。
+  验收：Exif/GPS/预览数量与内容核对；丢弃策略在报告与文档中可见。
+
+- [x] **M4-06 独立验证器**（P0，2–3d）
+  只读工具：校验标签一致性、偏移合法、条带可解码；与 libjxl 解码结果比对。
+  验收：故意破坏的样本被拒绝；正常样本通过；可作为 CLI `verify-dng` 子命令。
+  文件：`crates/imag2-adapters/src/dng/verify.rs`、`apps/cli`。
+
+- [x] **M4-07 能力开关与 UI**（P0，1d）
+  只有 M4-01..06 全绿才把 `dng_jxl` 标为可用。CFA、浮点等不支持子集预检拒绝。桌面显示支持矩阵。
+  验收：`doctor` 与桌面一致；无证据时保持 unavailable。
+
+- [x] **M4-08 真实样本验收**（P1，2–3d）
+  用公开/用户提供的相机 DNG 跑通；记录相机型号、布局、结果；无样本时发布说明写明限制。
+  验收：至少 1 个真实样本像素一致；失败样本进入已知限制列表。
+
+- [x] **M4-09 文档与模糊测试**（P1，2d）
+  支持矩阵、限制、危险操作说明；畸形 DNG 变异语料（截断/循环/超大 tag）纳入测试。
+  验收：变异语料不 panic、不越界、错误可读。
+
+- [x] **M4-10 相机 JPEG 内嵌预览**（2026-12-13）
+  96 边缩略图和 512 边选中图已接入共享快速预览。双端序方向、预算和拒绝测试通过。Sigma 原片与压缩副本三档像素一致，[实窗切换、预检、混合批次和关窗保护](DESKTOP-ACCEPTANCE.md)通过。仍需其他机型和第三方 RAW 查看器实测。
+
+- [x] **M4-11 JPEG LinearRaw 条带与分块**（2026-12-14）
+  SOF3 逐值验证，SOF0 原 JPEG 码流重构验证，更新压缩分块摘要。20 组合成布局、篡改拒绝及 [iPhone 与 Adobe DNG Converter 实测](DNG-JXL.md) 通过。待补 Adobe 查看器和桌面两种 JPEG 输入的实窗验证。
+
+## M5 GPU 与 HEIF（P4）
+
+- [x] **v6 双厂商显存转码和 GPU 几何处理**（2026-12-14）。NVDEC → CUDA → NVENC 与 oneVPL/D3D11 均支持同位深整帧传递和偶数对齐裁剪，NVIDIA 另支持旋转、翻转及组合。16 项独立编解码、8 组联合探测及 367 项全量测试通过。8 组 NVIDIA 大图几何转码相对 v5 的中位加速比为 2.73×，见 [复现和画质门槛](GPU-DIRECT.md)。
+
+- [x] **v7 Intel VPP 几何与第三方 HEIC 单图输入**（2026-12-14）。Intel 的裁剪、旋转与翻转改由同一 oneVPL 会话内的 VPP 完成，8 种正交变换 × 8/10 位与主机重排逐样本相等；8 组大图三轮中位加速比 **3.04×**，PSNR 46.363–55.147 dB、SSIM 0.979027–0.997541，见 [v7 实测](GPU-DIRECT.md)。新增通用 HEIF 解析，第三方单图 HEIC（`hvc1`、单 extent、`iloc`/`iprp`/`hvcC`）可直接导入并走硬件解码，网格、多图、辅助图与 `irot`/`imir` 明确拒绝，范围与画质核对见 [HEIF 输入](HEIF-INPUT.md)。后端版本升到 v7；全量离线 384 项（含原生硬件）、fmt、严格 Clippy 与构建通过。
+
+- [x] **v8 第三方 HEIF 方向属性与驱动下限回退**（2026-12-14）。通用解析接受 `irot`/`imir`，按 `ipma` 关联顺序展开成普通旋转/翻转操作，布局同时保留编码几何（`ispe`/SPS/设备缓冲）与显示几何（尺寸约束、操作、报告、预览）；显存直连命中时由 CUDA 内核或 oneVPL VPP 完成，方法串写 `direct ... container orientation and orthogonal transform`。10 个变体与 pillow-heif 独立解码逐像素最大差 1，两家 8/10 位共 5 组显存样本 45.74–51.32 dB；另实测 NVDEC 在 192×144 以下拒绝创建解码器，第三方文件改由 libheif 解码而不把驱动失败当文件错误。全量离线 388 项（`--include-ignored`，含原生硬件）、fmt 与严格 Clippy 通过。范围与复现见 [HEIF 输入](HEIF-INPUT.md)。
+
+- [x] **v9 第三方 HEIF 干净光圈 `clap`**（2026-12-14）。`Layout` 的方向字段升级为按 `ipma` 关联顺序排列的变换链（`Rotate`/`Flip`/`Crop`），`display_info()` 折叠整条链，所以 `clap` 在旋转之前或之后都成立且语义不同。只接受整像素光圈：libheif 会把 255.5 宽取整成 256、半像素偏移的左界取 128，imag2 报 `unsupported` 而不跟随。显示几何小于编码几何时，`check_job` 用编码几何校验注入的操作序列，`admit` 在显示尺寸的内存预估之外补回编码帧。5 个样本端到端与 pillow-heif 逐像素最大差 1（低于驱动下限的小图 0，方法串 `libheif CPU HEVC`），两家显存直连 8/10 位 5 组 45.67–52.03 dB。真实布局回归夹具 `aperture-512x384.heic`、`small-aperture-96x64.heic`。后端版本仍 v7；fmt、严格 Clippy 与全量离线 394 项（6 个包、全部 target，`--include-ignored`）通过。范围与复现见 [HEIF 输入](HEIF-INPUT.md)。
+
+- [ ] **下一步 GPU 中间处理与 HEIC 输入**。GPU 缩放：2026-12-14 已实测 NVENC API 13.1 没有驱动内缩放（按源尺寸注册、按目标尺寸编码时驱动只读左上角，与 CPU Lanczos 的 PSNR 10.70 dB），缩放需自写 CUDA/VPP 重采样内核，见 [探测记录](GPU-DIRECT.md)。HEIC 剩余项：grid 拼块、多图、alpha/辅助图与独立相机写出的 10 位样本（`clap` 已在 v9 落地，`irot`/`imir` 在 v8）。
+
+- [x] **v5 硬件资源复用和中间帧加速**（2026-12-13）。NVIDIA primary context 与 Intel oneVPL 硬件会话各保留一份空闲资源。符合条件的同位深转码直通 NV12/P010，支持对齐裁剪，普通转换按线程预算分带。16 组大图对照的中位加速比为 5.02×，见 [实测口径](GPU-DIRECT.md)。尚需 GPU 零拷贝、缩放与调色高位深处理和第三方 HEIC。
+
+- [x] **NVIDIA SDK 与 Intel oneVPL 直连（2026-12-13）**：AVIF/HEIC、8/10 位、编解码共 16/16 verified；原生 RGB8↔NV12/P010、Rust 单图容器、独立 libheif 验证、桌面 Intel 选择、快速/精确预览已接入。两张大图共 16 份输出、32 次硬解，跨厂商 RGB 全等；330 项全量测试通过。详见 [直连验收](GPU-DIRECT.md)。M5-01 仍缺完整设备枚举；M5-02 已完成紧密 RGB8 输入子集；M5-03/04 已完成受限单帧会话；M5-07/08/09 已完成受限单图路径，Alpha/高位深处理、等码率/SSIM 与实际窗口项仍保留。
+
+- [x] **首条可用路径：NVIDIA AVIF 硬编与硬解**（2026-12-13）：可选 FFmpeg 桥接 NVENC/NVDEC，`doctor --gpu` 真实独立试跑，CLI/桌面/预览接入，编码后经 libheif 独立解码。RTX 5060 上 5K JXL 与 24MP JPEG 往返、渐变图质量门及源码保护已验证。范围、限制与报告见 [GPU 验收](GPU-AVIF.md)。以下原 M5 任务仅完成此子集，直连 SDK、Intel 与窗口验收仍待完成。
+
+- [x] **NVIDIA HEIC 单图硬编与硬解**（2026-12-13）。8/10 位 HEVC 硬件会话、Rust 单图封装、隔离的 libheif + libde265 读回、CLI、桌面表单与两种预览已接入。见 [HEIC 实机记录](GPU-HEIC.md)。手机网格、附加项和通用编码插件仍待开发。
+
+- [x] **NVIDIA AVIF 10 位与第三方硬解**（2026-12-13）支持 P010 编码和 10 位 AV1 解码，8/10 位与编解码方向独立试跑。桌面预设、快速与精确预览、Pillow 全范围矩阵 6 样本已纳入测试。处理链仍为 RGB8，M5-02 自研转换器和 HDR 管线未实现。
+
+前置：M2/M3 稳定；设备能力探测先行。原则：无设备即不可用，不静默回退。
+出口：`ROADMAP.md` §5 M5 的 4 条。
+
+- [ ] **M5-01 GPU 探测与 `doctor --gpu`**（P0，3d）
+  DXGI 适配器列表、`nvEncodeAPI64.dll` 版本、oneVPL `MFXEnumImplementations`；结果进入能力模型。
+  验收：无设备/无 DLL/驱动过旧分别给出明确状态；不按名称猜测。
+
+- [ ] **M5-02 RGBA→NV12/P010 转换器**（P0，2–3d）
+  CPU 实现，含奇偶宽高、stride、色度采样测试；GPU 零拷贝后置。
+  验收：已知图案逐像素/逐块比对；非法 stride 拒绝。
+  文件：`adapters/src/hardware/convert.rs`（新）。
+
+- [x] **M5-03 NVENC 会话与单帧编码：受限单图已交付**（完整 caps 枚举另归 M5-01）
+  加载 `nvEncodeAPI64.dll`（`NvEncodeAPICreateInstance`），创建会话、查询 caps、初始化、编码一帧、锁定位流。
+  验收：真实 NVIDIA 设备上产出 HEVC 码流；无设备时测试 skip 且 API 测试通过。
+  文件：`crates/imag2-adapters/native/nvidia.cpp`，另含 NVDEC。
+
+- [x] **M5-04 oneVPL 会话与单帧编码：受限单图已交付**
+  `MFXLoad`/`MFXEnumImplementations`/`MFXCreateSession`/`MFXVideoENCODE_*`；HEVC 优先，AV1 次之。
+  验收：Intel iGPU 机器通过；否则 skipped 并保留接口测试。
+
+- [ ] **M5-05 libheif 引入与 ABI 决策**（P0，2–3d）
+  下载/固定官方 Windows 发行版，读取插件头文件确认 ABI v3 或 v4，写死目标并记录；许可证入清单。
+  验收：版本/ABI 写进 `COMPONENT-CONTRACTS.md`；DLL 在 `third_party/libheif-<ver>`。
+
+- [ ] **M5-06 HEVC/AV1 插件回调**（P0，4–6d）
+  `encode_image`/`get_compressed_data`/`query_input_colorspace2`/`query_encoded_size`；HEVC 每包一枚 NAL（VPS/SPS/PPS 齐备），AV1 OBU（单 sequence header）。
+  验收：回调单测；libheif 能封装成功。
+
+- [ ] **M5-07 容器写出与色彩**（P0，3–4d）
+  HEIC/AVIF 封装、色彩标记（nclx）、Alpha、裁剪；不写错误品牌/兼容品牌。
+  验收：独立解码器识别格式与色彩；文件可被系统查看器打开（若有）。
+
+- [ ] **M5-08 独立解码与质量阈值**（P0，3–4d）
+  用 libheif 解码输出；无损要求像素一致；有损记录 PSNR/SSIM 与码率阈值。
+  验收：测试报告含设备/驱动/版本/数值；低于阈值失败。
+
+- [ ] **M5-09 路由、UI 与文档**（P1，2d）
+  `BackendPreference::{Intel,Nvidia}` 仅在能力可用时可选；失败不换后端；桌面显示设备与版本。
+  验收：显式选择不可用后端返回 `backend_unavailable`。
+
+## M6 生产化（P5）
+
+- [ ] **M6-01 remove_gps 扩展**（P1，3–5d，M2-07 已交付受限子集）
+  XMP/IPTC/Photoshop 位置字段策略、MakerNote 与缩略图处理、独立真实语料验证；当前对不透明载体一律预检拒绝。
+
+- [ ] **M6-02 AVIF/HEIC 软件编码**（P1，5–8d）
+  评估 libheif 自带编码器（x265/aom/svt）与 libavif；选择可分发组合；10/12-bit 评估。
+  验收：无 GPU 也能输出 AVIF/HEIC；质量/码率记录。
+
+- [ ] **M6-03 监视目录**（P1，3–4d）
+  防抖、稳定文件判定（大小/mtime 两次一致）、失败重试、与取消集成。
+  验收：新增/改名/删除事件不重复处理；半写文件不处理。
+
+- [x] **M6-04 可恢复批次清单**（P1，3–4d）— 2026-12-15 v21 完成 CLI 版，见顶部 v21 与 [恢复说明](RECOVERY.md)；桌面接入与断电/网络盘验证不在本项。
+  批次清单（JSONL/SQLite 二选一）记录每项状态；中断后只重跑未完成项；幂等。
+  验收：杀进程后恢复不重复提交、不覆盖已完成输出。
+
+- [x] **M6-05 性能基准**（P0，2–3d）— 2026-12-15 v21 完成，见顶部与 [BENCHMARKS](BENCHMARKS.md)。
+  导入/规划/执行/提交分离计时；24 线程；内存峰值；大图/小图/混合集。
+  验收：`docs/BENCHMARKS.md` 可复现；瓶颈有结论。
+
+- [ ] **M6-06 长跑与故障注入**（P0，3–4d）— 已覆盖 1000 文件、长路径/Unicode、取消延迟（中位 3.22 ms）、无额外输出与 12 轮重复结果一致；仍缺磁盘满、只读目录、网络盘、长时间内存泄漏与断电注入。
+  1000 文件、取消延迟、磁盘满、只读目录、长路径/Unicode、网络盘。
+  验收：无泄漏、无覆盖、报告完整；失败可读。
+
+- [ ] **M6-07 解析器变异测试**（P1，2–3d）
+  DNG/TIFF/JPEG 头变异；不 panic、不越界；超时上限。
+  验收：变异语料回归纳入 CI。
+
+- [ ] **M6-08 CI 与发布包**（P0，4–6d，**2026-12-14 部分交付**）
+  - [x] v11 按实际探测补库，支持 HTTP CONNECT 代理、直连、仅离线、可选 FFmpeg。`python scripts/smoke_runtime.py` 验证空目录联网补库、代理拒绝不直连、重定向、离线、重复安装和 5K 多目录转换。FFmpeg 9.1 归档单独验证离线安装与发现。
+  - [x] 桌面和 CLI 默认按每个输入的父目录输出，保留自定义目录、原图保护和重试。全量离线 400 项、fmt、严格 Clippy 与 [实窗转换](DESKTOP-ACCEPTANCE.md)通过。
+  - [x] 依赖自动寻找：`runtime::roots()` 固定为 exe 旁 `third_party` → `%LOCALAPPDATA%\imag2\runtime` → 仅 target 下的源码 `third_party`；libvips/libjxl 不再扫描整条 PATH，ffmpeg/tar 单独例外。
+  - [x] 依赖自动下载：`imag2 deps --install [--offline]` 与桌面“关于”页按钮；只接受 HTTPS，逐个核对锁定 SHA-256，`.part` 原子改名，staging 解压后 rename，失败保留旧安装；离线只复用已验证归档。
+  - [x] 可移植测试包：`python scripts/package_release.py -o out/imag2-test-package.zip`（两个 exe + 52 个固定 DLL + examples + 许可 + README，约 27.3 MB）；空 `LOCALAPPDATA` 下离线/联网安装与 5K JXL 转换实测通过。
+  - [ ] GitHub Actions（windows-latest）：fmt/clippy/test + 打包；`THIRD_PARTY_LICENSES.md` 完整传递依赖清单；干净机验收；代码签名与自动更新。
+  验收：干净机器启动 + `doctor` + 最小转换；许可证与实际 DLL 一致；真实窗口验收见 [HANDOFF](../HANDOFF.md) §8 第 6 项。
+
+## M7 1.x 生态（可选，v1.0 后）
+
+- [ ] **M7-01 后端插件 ABI**（P1，6–10d）：动态库声明能力/版本/签名；主程序不改即可接入。
+- [ ] **M7-02 脚本化批处理**（P1，3–5d）：CLI 读取多工作流清单；稳定 JSON 事件流。
+- [ ] **M7-03 本地化**（P2，3–5d）：中/英文案抽取与切换。
+- [ ] **M7-04 安装包**（P2，3–5d）：MSIX 或 Inno Setup；卸载/升级。
+- [ ] **M7-05 深色主题**（P2，2–3d）。
+
+## 跨阶段持续项
+
+- [x] **X-01 提交门**：`cargo fmt --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`、`cargo test --offline --workspace` — v21 已执行，结果见顶部与 [HANDOFF](../HANDOFF.md)。
+- [x] **X-02 端到端脚本**：`scripts/e2e.ps1`（转发到 `scripts/e2e.py`）固化 JPEG→JXL→JPEG 哈希、混合失败批次、DNG 预检，输出机器可读结果 — v21 已验证，见顶部。
+- [ ] **X-03 文档链接检查**：README/ROADMAP/TODO/HANDOFF 互链与锚点。
+- [ ] **X-04 每里程碑结束更新**：`HANDOFF.md` 状态、`ROADMAP.md` 实际工期、`README.md` 实测记录。
+- [x] **X-06 可选原生库延迟加载与版本更新**（2026-12-12）— 普通启动与普通像素任务不加载 libjxl，首次严格 JPEG/JXL 请求或显式 `doctor` 才加载；缓存成功/失败并持有句柄。官方最新稳定 libjxl 0.13.0、libvips 8.19.0、LCMS 2.20 二进制和源码已下载，来源/哈希见 `third_party/dependencies.lock.json`。`lazy.rs` 单测、`app/tests/lazy_startup.rs` 新进程模块句柄检查与首次重构、`cli/tests/lazy_doctor.rs`、`engine/tests/lazy_reconstruction.rs` 均通过；注册表状态与缺 DLL 错误码保持真实。
+- [ ] **X-05 依赖评审**：新增 crate 前确认离线可用；LGPL/专利条款入清单。

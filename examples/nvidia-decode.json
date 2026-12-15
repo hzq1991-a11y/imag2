@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "name": "NVIDIA AVIF / HEIC decode to PNG",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"png","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"png","compression":"fast"},
+      "metadata":"strip","color":"unmanaged","backend":"nvidia","naming":"{stem}_decoded.{ext}"
+    }}}
+  ]
+}

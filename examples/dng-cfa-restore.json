@@ -1,0 +1,12 @@
+{
+  "schema_version": 4,
+  "name": "imag2 专用 · 恢复 CFA 原始 DNG",
+  "nodes": [
+    {"id":"source", "inputs":[], "kind":{"type":"source"}},
+    {"id":"raw", "inputs":["source"], "kind":{"type":"export", "export":{
+      "encoder":{"format":"dng_cfa_restore"},
+      "metadata":"preserve", "color":"preserve_icc", "backend":"auto",
+      "naming":"{stem}_restored.{ext}"
+    }}}
+  ]
+}

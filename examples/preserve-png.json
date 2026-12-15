@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "Preserve ordinary metadata and ICC in PNG",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "preserved",
+      "inputs": ["source"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "png", "compression": "default"},
+          "metadata": "preserve",
+          "color": "preserve_icc",
+          "backend": "auto",
+          "naming": "{stem}_preserved.{ext}"
+        }
+      }
+    }
+  ]
+}

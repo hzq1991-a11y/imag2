@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "JPEG XL lossless pixel encoding",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "lossless",
+      "inputs": ["source"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "jxl", "quality": 90, "lossless": true, "effort": 7},
+          "metadata": "strip",
+          "color": "preserve_icc",
+          "backend": "auto",
+          "naming": "{stem}_lossless.{ext}"
+        }
+      }
+    }
+  ]
+}

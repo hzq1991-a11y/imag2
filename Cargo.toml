@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/imag2-core", "crates/imag2-engine", "crates/imag2-adapters", "crates/imag2-app", "apps/cli", "apps/desktop"]
+default-members = ["apps/cli", "crates/imag2-core", "crates/imag2-engine", "crates/imag2-adapters", "crates/imag2-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+sha2 = "0.10"
+thiserror = "2"
+tempfile = "3"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+libloading = "0.8"
+imag2-core = { path = "crates/imag2-core" }
+imag2-engine = { path = "crates/imag2-engine" }
+imag2-adapters = { path = "crates/imag2-adapters" }
+imag2-app = { path = "crates/imag2-app" }
+
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

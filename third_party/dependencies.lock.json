@@ -1,0 +1,172 @@
+{
+  "format_version": 1,
+  "checked_at": "2026-12-14",
+  "platform": "windows-x86_64",
+  "policy": "Latest stable releases checked upstream; pinned here after ABI and real conversion acceptance. Optional native backends load on first related request or explicit doctor.",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "version": "9.1",
+      "release": "https://github.com/GyanD/codexffmpeg/releases/tag/9.1",
+      "license": "GPL-3.0-or-later",
+      "binary": {
+        "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+        "archive": "downloads/ffmpeg-9.1-essentials_build.zip",
+        "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+        "sha256_origin": "Gyan Windows release asset",
+        "runtime": "ffmpeg-9.1/bin/ffmpeg.exe"
+      },
+      "loading": "Optional external compatibility tool. Not bundled. IMAG2_FFMPEG selects the bridge explicitly."
+    },
+    {
+      "name": "nv-codec-headers",
+      "version": "n13.1.15.0",
+      "sdk_version": "13.1.15",
+      "license": "MIT",
+      "minimum_driver": "610.0",
+      "source": {
+        "url": "https://codeload.github.com/FFmpeg/nv-codec-headers/zip/refs/tags/n13.1.15.0",
+        "archive": "downloads/nv-codec-headers-n13.1.15.0.zip",
+        "sha256": "d948f673d0cec5f0d58cce890864dea3d3a507b9979226bdb02b0bddd6e464ae",
+        "sha256_origin": "locally computed",
+        "extracted": "nv-codec-headers",
+        "revision": "0a6fba9a2820628b8103464f4c8753ee05838baa",
+        "extraction_note": "Four original headers with embedded MIT notices, plus README; full archive retained."
+      },
+      "loading": "Windows x64 MSVC native bridge; direction-specific lazy System32 driver loading; no driver redistribution"
+    },
+    {
+      "name": "libvpl-headers",
+      "version": "2.17.0",
+      "license": "MIT",
+      "source": {
+        "url": "https://codeload.github.com/intel/libvpl/tar.gz/refs/tags/v2.17.0",
+        "archive": "downloads/libvpl-2.17.0.tar.gz",
+        "sha256": "4de3e2faf1e8307fb282e4a43f443191810f6a6b0a484fffa7995ba1c814c6ec",
+        "sha256_origin": "locally computed",
+        "extracted": "libvpl",
+        "extraction_note": "Public api/vpl headers and MIT LICENSE; full archive retained."
+      },
+      "tested_runtime": "System32/libvpl.dll 2.16.0.0, Intel Graphics 32.0.101.8737",
+      "loading": "Lazy System32 dispatcher, Intel D3D11 API 2.x hardware implementation only"
+    },
+    {
+      "name": "libjxl",
+      "version": "0.13.0",
+      "release": "https://github.com/libjxl/libjxl/releases/tag/v0.13.0",
+      "license": "BSD-3-Clause",
+      "binary": {
+        "url": "https://github.com/libjxl/libjxl/releases/download/v0.13.0/jxl-x64-windows.7z",
+        "archive": "downloads/libjxl-v0.13.0-win-x64.7z",
+        "sha256": "e5be5a7c4e187c1c6f7e3ca656dd79ca6895658b159c45565f00ae0465de1126",
+        "sha256_origin": "upstream release asset",
+        "runtime": "libjxl-0.13.0/x64-windows/bin/jxl.dll"
+      },
+      "source": {
+        "url": "https://codeload.github.com/libjxl/libjxl/tar.gz/refs/tags/v0.13.0",
+        "archive": "downloads/libjxl-v0.13.0-source.tar.gz",
+        "sha256": "24d18c9af2d1f5a17730b3f8d3f70a5c16e5ac303f5d9d5fe9dc00cf7ca82af2",
+        "sha256_origin": "locally computed",
+        "extracted": "sources/libjxl-0.13.0",
+        "extraction_note": "Complete archive retained. Windows tar could not materialize 12 POSIX benchmark shell-script symlinks; headers and codec sources extracted. Not a recursive build tree including upstream git submodules."
+      },
+      "loading": "LazyJxlBackend OnceLock on first JPEG/JXL reconstruction preflight, or explicit doctor; cached success/failure and retained Library handle"
+    },
+    {
+      "name": "libvips",
+      "version": "8.19.0",
+      "release": "https://github.com/libvips/libvips/releases/tag/v8.19.0",
+      "license": "LGPL-2.1-or-later",
+      "binary": {
+        "url": "https://github.com/libvips/build-win64-mxe/releases/download/v8.19.0/vips-dev-x64-all-8.19.0.zip",
+        "archive": "downloads/vips-dev-x64-all-8.19.0.zip",
+        "sha256": "93ec360ed025340fc50772a1cf708713c2b2f0031f79aaa56887073ec9ca49e9",
+        "sha256_origin": "upstream release asset",
+        "runtime": "libvips-all-8.19.0/vips-dev-8.19/bin/libvips-42.dll",
+        "bundled_versions": "libvips-all-8.19.0/vips-dev-8.19/versions.json"
+      },
+      "source": {
+        "url": "https://github.com/libvips/libvips/releases/download/v8.19.0/vips-8.19.0.tar.xz",
+        "archive": "downloads/vips-8.19.0.tar.xz",
+        "sha256": "a2eb91459bd12bbe25c5a76e186efb410f56291bec4b8939a40f80228c153464",
+        "sha256_origin": "upstream release asset",
+        "extracted": "sources/vips-8.19.0"
+      },
+      "loading": "Core startup component. Official Windows x64 All bundle, including bin/vips-modules-8.19 (JXL, ImageMagick, OpenSlide, Poppler). Its libjxl.dll is separate from the lazy standalone jxl.dll backend."
+    },
+    {
+      "name": "Little-CMS",
+      "version": "2.20",
+      "release": "https://github.com/mm2/Little-CMS/releases/tag/lcms2.20",
+      "license": "MIT",
+      "binary": {
+        "provided_by": "libvips 8.19.0 official x64-all bundle",
+        "runtime": "libvips-all-8.19.0/vips-dev-8.19/bin/liblcms2-2.dll",
+        "encoded_runtime_version": 2200
+      },
+      "source": {
+        "url": "https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.zip",
+        "archive": "downloads/lcms2-2.20.zip",
+        "sha256": "5f8a1385cc05157575e249ae893f893889c3f6ea77e553245d6867a1fe658918",
+        "sha256_origin": "upstream release asset",
+        "extracted": "sources/lcms2-2.20"
+      },
+      "loading": "Validation symbols resolve once on first ICC capability check. LCMS is also a direct import of this libvips build, so Windows may map it with core libvips."
+    },
+    {
+      "name": "libheif-verify",
+      "checked_at": "2026-12-13",
+      "version": "1.23.7",
+      "release": "https://github.com/strukturag/libheif/releases/tag/v1.23.7",
+      "license": "LGPL-3.0-or-later",
+      "source": {
+        "url": "https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz",
+        "archive": "downloads/libheif-1.23.7.tar.gz",
+        "sha256": "f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475",
+        "sha256_origin": "locally computed",
+        "extracted": "sources/libheif-1.23.7"
+      },
+      "binary": {
+        "runtime": "heif-verify/bin/heif.dll",
+        "sha256": "14428ba7e56df7c84c5a314044185bc9b65422faf0ab78a659a3586e19955702",
+        "sha256_origin": "local x64 Release build, MSVC 19.44.35229.0, CMake 4.3.1",
+        "build_script": "../scripts/build_heif_verify.py"
+      },
+      "loading": "HEIC encode verification only, OnceLock. Built-in libde265 decoder, no plugin discovery. Separate from libvips bundled libheif.dll."
+    },
+    {
+      "name": "libde265",
+      "checked_at": "2026-12-13",
+      "version": "1.1.3",
+      "release": "https://github.com/strukturag/libde265/releases/tag/v1.1.3",
+      "license": "LGPL-3.0-or-later",
+      "source": {
+        "url": "https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz",
+        "archive": "downloads/libde265-1.1.3.tar.gz",
+        "sha256": "554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905",
+        "sha256_origin": "locally computed",
+        "extracted": "sources/libde265-1.1.3"
+      },
+      "binary": {
+        "runtime": "heif-verify/bin/libde265.dll",
+        "sha256": "a7908f0b44cd02a3e5c76a69db02852af05f4a4679b32ba1bc6cbfa9966fb884",
+        "sha256_origin": "local x64 Release build, MSVC 19.44.35229.0, CMake 4.3.1",
+        "build_script": "../scripts/build_heif_verify.py"
+      },
+      "loading": "Dynamic dependency of heif-verify/bin/heif.dll"
+    },
+    {
+      "name": "Compact-ICC-Profiles",
+      "revision": "bdd84663061bc4ae95ca70decff54f581e27f702",
+      "license": "CC0-1.0",
+      "source": {
+        "url": "https://codeload.github.com/saucecontrol/Compact-ICC-Profiles/zip/bdd84663061bc4ae95ca70decff54f581e27f702",
+        "archive": "downloads/Compact-ICC-Profiles-bdd8466.zip",
+        "sha256": "0ac17c86ebfa388eb72824577d5934736a732bbd2effc91424a6359b3d914822",
+        "sha256_origin": "locally computed",
+        "extracted": "sources/Compact-ICC-Profiles-bdd84663061bc4ae95ca70decff54f581e27f702"
+      },
+      "purpose": "sRGB-v4, DisplayP3-v4, sGrey-v4 test fixtures; no production runtime dependency"
+    }
+  ]
+}

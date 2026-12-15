@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "JPEG to JXL — byte reconstruction",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "archive",
+      "inputs": ["source"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "jpeg_to_jxl", "effort": 7},
+          "metadata": "preserve",
+          "color": "preserve_icc",
+          "backend": "auto",
+          "naming": "{stem}.{ext}"
+        }
+      }
+    }
+  ]
+}

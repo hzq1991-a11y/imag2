@@ -1,0 +1,29 @@
+{
+  "schema_version": 3,
+  "name": "libvips — render SVG at 144 DPI to GIF",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "render",
+      "inputs": ["source"],
+      "kind": {
+        "type": "operation",
+        "operation": {"type": "vips", "name": "svgload", "args": {"dpi": "144"}}
+      }
+    },
+    {
+      "id": "gif",
+      "inputs": ["render"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "vips", "name": "gifsave", "args": {}},
+          "metadata": "strip",
+          "color": "unmanaged",
+          "backend": "auto",
+          "naming": "{stem}_144dpi.{ext}"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 4,
+  "name": "imag2 专用 · Bayer CFA 无损归档（实验）",
+  "nodes": [
+    {"id":"source", "inputs":[], "kind":{"type":"source"}},
+    {"id":"raw", "inputs":["source"], "kind":{"type":"export", "export":{
+      "encoder":{"format":"dng_cfa_jxl", "effort":7},
+      "metadata":"preserve", "color":"preserve_icc", "backend":"auto",
+      "naming":"{stem}_imag2_cfa.{ext}"
+    }}}
+  ]
+}

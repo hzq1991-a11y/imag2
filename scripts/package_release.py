@@ -1,0 +1,189 @@
+"""Package prebuilt Windows x64 binaries for local testing (Python 3.11+)."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import tomllib
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VIPS = 'third_party/libvips-all-8.19.0/vips-dev-8.19'
+JXL = 'third_party/libjxl-0.13.0/x64-windows'
+HEIF = 'third_party/heif-verify'
+LOCK = 'third_party/dependencies.lock.json'
+
+# Freeze the accepted bin/ inventories. A glob would silently allow missing
+# companion DLLs or include unrelated binaries deposited in these directories.
+RUNTIMES = {
+    VIPS: '''libaom libarchive-13 libbrotlicommon libbrotlidec libbrotlienc libc++
+             libcairo-2 libcfitsio libcgif-0 libdicom-1 libexif-12 libexpat-1
+             libffi-8 libfftw3-3 libfontconfig-1 libfreetype-6 libfribidi-0 libgio-2.0-0
+             libglib-2.0-0 libgmodule-2.0-0 libgobject-2.0-0 libharfbuzz-0 libheif
+             libhwy libIex-3_1 libIlmThread-3_1 libimagequant libjpeg-62 libjxl
+             libjxl_cms libjxl_threads liblcms2-2 libMagickCore-7.Q16HDRI-10
+             libmatio-14 libniftiio libOpenEXR-3_1 libopenjp2 libopenslide-1 libpango-1.0-0
+             libpangocairo-1.0-0 libpangoft2-1.0-0 libpixman-1-0 libpng16-16
+             libpoppler-166 libpoppler-glib-8 libraw_r-25 librsvg-2-2 libsharpyuv-0
+              libsqlite3-0 libtiff-6 libuhdr libunwind libvips-42
+             libwebp-7 libwebpdemux-2 libwebpmux-3 libxml2-16 libz1 libznz libzstd
+             vips-modules-8.19/vips-jxl vips-modules-8.19/vips-magick
+             vips-modules-8.19/vips-openslide vips-modules-8.19/vips-poppler''',
+    # The standalone JXL API and thread runner don't use the cjxl/djxl file codecs.
+    JXL: 'brotlicommon brotlidec brotlienc jxl jxl_cms jxl_threads',
+    HEIF: 'heif libde265',
+}
+VIPS_CONFIG = (
+    'etc/fonts/fonts.conf',
+    *(f'etc/fonts/conf.d/{name}.conf' for name in '''
+      10-hinting-slight 10-scale-bitmap-fonts 10-sub-pixel-none 10-yes-antialias
+      11-lcdfilter-default 20-unhint-small-vera 30-metric-aliases 40-nonlatin
+      45-generic 45-latin 48-guessfamily 48-spacing 49-sansserif 50-user 51-local
+      60-generic 60-latin 65-fonts-persian 65-nonlatin 69-unifont
+      70-no-bitmaps-except-emoji 80-delicious 90-synthetic'''.split()),
+    *(f'etc/ImageMagick-7/{name}.xml' for name in '''
+      colors delegates log mime policy quantization-table thresholds type-apple
+      type-dejavu type-ghostscript type-urw-base35-type1 type-urw-base35 type-windows type'''.split()),
+    *(f'share/ImageMagick-7/{name}.xml' for name in ('english', 'francais', 'locale')),
+)
+EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-decode intel-heic-10 intel-heic
+              jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-hq
+              nvidia-avif-iq-plus nvidia-decode nvidia-heic-10 nvidia-heic preserve-png remove-gps-png
+              srgb-png web-images vips-photo-srgb vips-smartcrop-webp vips-svg-gif'''
+JXL_LICENSES = 'brotli giflib highway libjpeg-turbo libjxl libpng libwebp sjpeg skcms zlib'
+SOURCE_NOTICES = ('lcms2-2.20/LICENSE', 'libheif-1.23.7/COPYING', 'libde265-1.1.3/COPYING',
+                  'libjxl-0.13.0/PATENTS', 'vips-8.19.0/libvips/foreign/libnsgif/COPYING')
+NV_HEADERS = ('dynlink_cuda.h', 'dynlink_cuviddec.h', 'dynlink_nvcuvid.h', 'nvEncodeAPI.h')
+
+START = '''imag2 {version} · Windows x64 本地测试版
+
+1. 在资源管理器中右键 ZIP，选择“全部解压”，解压到工作区外的普通用户目录（如“文档”下的新文件夹）。
+2. 双击解压后的 imag2-desktop.exe，无需管理员权限。不要在 ZIP 或工作区内直接启动。请保留同级 third_party 文件夹及其目录结构。
+3. 在“关于”页检测或补装缺失运行库。下载代理留空时读取环境变量，可填 http://127.0.0.1:7890 或 off 直连。勾选“仅离线”可使用本地归档。硬件编解码需要兼容的显卡和系统驱动。
+4. 用“打开工作流”加载 examples 下的示例。先用照片副本测试，保留原片。命令行可在解压目录运行 .\\imag2.exe doctor。
+5. 默认与每张输入图片同目录输出，重名自动编号。需要集中保存时，在“输出”页选择“自定义目录”，命令行 run 使用 --output 指定目录。
+6. 输入页选择解码器，动作和输出页按分类选择 libvips 选项。详情见 docs/LIBVIPS.md。命令行执行 .\\imag2.exe vips smartcrop 可查看参数。
+7. AVIF 或 HEIC 硬编码可选“色度采样 → 高质量 · 4:2:0”。用“精确导出”查看效果。可加载 examples/nvidia-avif-hq.json 试用。已有的 YUV 直通转码无需重新采样。
+8. AVIF/HEIC 硬编码可在“量化”中选择 IQ 或 IQ+，原生 NVIDIA 与 Intel 均支持。自动或 NVIDIA 后端设置了 IMAG2_FFMPEG 时只允许标准量化；显式 Intel 不受该变量影响。加载 examples/nvidia-avif-iq-plus.json 可试用 10 位 IQ+。不同图片的画质和体积变化不同。
+9. 硬件导出支持 Strip / Preserve / RemoveGps 常规元数据（本项目布局的 EXIF/XMP）与 Unmanaged / PreserveIcc / ConvertSrgb 色彩策略（RGB ICC）；第三方 HEIC 的普通元数据保留仍不支持（可选 Strip），其受限 RGB ICC 可用于保留或转换。TagSrgb 目前不支持硬件 AVIF/HEIC 与 JXL 像素工作流。
+10. v19 为 libvips 原生 jpegsave / pngsave / webpsave / tiffsave 开放相同的元数据和 ICC 策略。活动策略只限单帧主 JPEG、PNG、WebP 或单图经典 TIFF，并限制未经色彩空间验证的动作；拒绝会在预检中报告，不会静默降级。可加载 examples/vips-photo-srgb.json 试用“缩小并转为 sRGB”。
+11. DNG 普通转图请保持输入“自动识别”，加载 examples/srgb-png.json 或 examples/web-images.json。输入页快速浏览源图，动作和输出页查看工作流。导出从主 RAW 全尺寸显影，元数据选 strip，颜色选 unmanaged、tag_srgb 或 convert_srgb。tag_srgb 可为已显式转换到 sRGB 的 RGB/RGB16 像素嵌入标准 ICC，不改变样本或位深。Bayer CFA 原片请用 v27 的专用实验归档和恢复预设，标准 dng-jxl 仍仅写入 LinearRaw。
+12. v21 命令行支持断点恢复。首次执行 .\\imag2.exe run --workflow examples/web-images.json --manifest batch.jsonl --output converted photos ，中断后用 .\\imag2.exe resume batch.jsonl 继续。只恢复自己生成的清单。已完成项核对 SHA-256 后跳过，原图或已完成输出变化时停止。每次 --report 请选新文件。详见 docs/RECOVERY.md。
+
+13. v23 加快输入页的 WebP、PNG 缩略图加载。JPEG、WebP 和 JXL 小图可能使用近似解码，不能据此判断完整性或细节。可在输出页查看“精确导出”。
+14. v24 修正 DNG 镜像方向。需要 16 位输出时可加载 examples/dng-srgb16-tiff.json。该预设写入无压缩 RGB16 TIFF。普通动作可能降到 8 位，请保持示例操作链。
+15. v25 新增 tag_srgb 色彩策略：无嵌入 ICC 的输入可显式标记为标准 sRGB 并写入内置 ICC，不转换像素、不降低位深；已有 ICC 的输入请用 preserve_icc 或 convert_srgb。16 位示例现默认嵌入 sRGB ICC，如需无 ICC 输出请将色彩策略改回 unmanaged。JXL、硬件 AVIF/HEIC 与带有 ICC 的输入不接受该策略。
+
+16. v26 可运行 .\\imag2.exe inspect-dng --camera photo.dng 查看相机、曝光、白平衡、黑白电平和裁切标签。缺失字段省略，异常字段见 camera.issues。此命令只读，普通显影的 strip 策略不变。
+17. v27 新增 imag2 专用 CFA 无损归档（schema 4）：用 examples/dng-cfa-jxl.json 压缩无压缩 16 位 2×2 Bayer DNG，imag2 可重新输入、预览及显影；用 examples/dng-cfa-restore.json 逐字节恢复原片并核对 SHA-256。归档保留相机元数据，自动解码依赖项目随包 libjxl，外部 RAW 软件不保证兼容。请保留原片；旧 LinearRaw DNG JXL 继续可用。
+
+普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
+本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。
+原生依赖版本与来源见 third_party/dependencies.lock.json，许可文本见 third_party 各组件目录及 licenses。
+'''
+
+
+def sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def check_x64(path: Path) -> None:
+    with path.open('rb') as stream:
+        header = stream.read(64)
+        stream.seek(int.from_bytes(header[60:64], 'little'))
+        if not header.startswith(b'MZ') or stream.read(6) != b'PE\0\0\x64\x86':
+            raise ValueError(f'Expected a Windows x64 binary: {path}')
+        if path.suffix == '.exe':
+            stream.seek(int.from_bytes(header[60:64], 'little') + 24 + 68)
+            expected = 2 if path.name == 'imag2-desktop.exe' else 3
+            if int.from_bytes(stream.read(2), 'little') != expected:
+                raise ValueError(f'Incorrect Windows subsystem: {path}')
+
+
+def inputs(root: Path) -> dict[str, Path]:
+    files = {exe: root / 'target/release' / exe for exe in ('imag2.exe', 'imag2-desktop.exe')}
+    for directory, names in RUNTIMES.items():
+        for name in names.split():
+            relative = f'{directory}/bin/{name}.dll'
+            files[relative] = root / relative
+    for name in VIPS_CONFIG:
+        files[f'{VIPS}/{name}'] = root / VIPS / name
+    for name in EXAMPLES.split():
+        files[f'examples/{name}.json'] = root / f'examples/{name}.json'
+    for relative in ('Cargo.lock', 'COPYING', 'THIRD_PARTY_NOTICES.md', 'SOURCE-OFFER.md',
+                     'docs/LIBVIPS.md', 'docs/RECOVERY.md', LOCK, f'{VIPS}/versions.json', f'{VIPS}/LICENSE',
+                     'third_party/libvpl/LICENSE'):
+        files[relative] = root / relative
+    for name in JXL_LICENSES.split():
+        relative = f'{JXL}/licenses/LICENSE.{name}'
+        files[relative] = root / relative
+    for relative in SOURCE_NOTICES:
+        files[f'licenses/{relative}'] = root / 'third_party/sources' / relative
+
+    for member, path in files.items():
+        if not path.is_file() or not path.stat().st_size or path.resolve() != path:
+            raise ValueError(f'Missing, empty or linked package input: {path}')
+        if member.endswith(('.exe', '.dll')):
+            check_x64(path)
+
+    lock = json.loads(files[LOCK].read_text(encoding='utf-8'))
+    dependencies = {item['name']: item for item in lock['dependencies']}
+    for name in ('libvips', 'Little-CMS', 'libjxl', 'libheif-verify', 'libde265'):
+        binary = dependencies[name]['binary']
+        runtime = files['third_party/' + binary['runtime']]
+        # The upstream VIPS/JXL digests identify archives, not individual DLLs.
+        if 'archive' not in binary and 'sha256' in binary and sha256(runtime) != binary['sha256']:
+            raise ValueError(f'Runtime SHA-256 differs from lock: {runtime}')
+    return files
+
+
+def nv_notices(root: Path) -> bytes:
+    notices = []
+    for name in NV_HEADERS:
+        path = root / 'third_party/nv-codec-headers/include/ffnvcodec' / name
+        notice, end, _ = path.read_bytes().partition(b'*/')
+        if not notice.startswith(b'/*') or not end or b'Permission is hereby granted' not in notice:
+            raise ValueError(f'Missing header license: {path}')
+        notices.append(name.encode('ascii') + b'\n' + notice + end)
+    return b'\n\n'.join(notices) + b'\n'
+
+
+def package(root: Path, output: Path | None = None) -> tuple[Path, str]:
+    root = root.resolve()
+    with (root / 'Cargo.toml').open('rb') as stream:
+        version = tomllib.load(stream)['workspace']['package']['version']
+    if output is None:
+        output = root / 'out' / f'imag2-{version}-windows-x64-test.zip'
+    if output.suffix.lower() != '.zip':
+        raise ValueError('Output must be a .zip file')
+    files = inputs(root)
+    notices = nv_notices(root)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Exclusive creation happens before cleanup so an existing file is never deleted.
+    stream = output.open('xb')
+    try:
+        with stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('README.txt', START.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
+            archive.writestr('licenses/nv-codec-headers.txt', notices)
+            for member, path in files.items():
+                archive.write(path, member)
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+    return output, sha256(output)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('-o', '--output', type=Path, help='New ZIP path (default: out/imag2-VERSION-windows-x64-test.zip)')
+    args = parser.parse_args()
+    try:
+        output, digest = package(ROOT, args.output)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(str(error))
+    print(f'ZIP: {output.absolute()}\nSHA-256: {digest}')
+
+
+if __name__ == '__main__':
+    main()

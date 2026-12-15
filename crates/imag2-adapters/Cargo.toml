@@ -1,0 +1,23 @@
+[package]
+name = "imag2-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+imag2-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+libloading.workspace = true
+# Both are already locked transitively by image; used for bounded PNG metadata.
+flate2 = "1"
+crc32fast = "1"
+quick-xml = "0.41"
+# DNG NewRawImageDigest for compressed segments. Already locked transitively.
+md-5 = "0.10.6"
+tempfile.workspace = true
+sha2.workspace = true
+
+[build-dependencies]
+cc = "1"

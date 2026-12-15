@@ -1,0 +1,2 @@
+// GPUI loads resource 1 as the Windows class icon.
+1 ICON "imag2.ico"

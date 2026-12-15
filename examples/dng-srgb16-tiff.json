@@ -1,0 +1,20 @@
+{
+  "schema_version": 3,
+  "name": "DNG 显影为 16 位 sRGB TIFF（嵌入 sRGB ICC）",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"raw","inputs":["source"],"kind":{"type":"operation","operation":{
+      "type":"vips","name":"dcrawload","args":{"bitdepth":"16","half-size":"false","auto-brightness":"true"}
+    }}},
+    {"id":"linear","inputs":["raw"],"kind":{"type":"operation","operation":{
+      "type":"vips","name":"CICP2scRGB","args":{}
+    }}},
+    {"id":"srgb","inputs":["linear"],"kind":{"type":"operation","operation":{
+      "type":"vips","name":"scRGB2sRGB","args":{"depth":"16"}
+    }}},
+    {"id":"srgb16","inputs":["srgb"],"kind":{"type":"export","export":{
+      "encoder":{"format":"vips","name":"tiffsave","args":{"compression":"none"}},
+      "metadata":"strip","color":"tag_srgb","backend":"auto","naming":"{stem}_{branch}.{ext}"
+    }}}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "DNG 1.7 lossless LinearRaw JPEG XL",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "raw",
+      "inputs": ["source"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "dng_jxl", "effort": 7},
+          "metadata": "preserve",
+          "color": "preserve_icc",
+          "backend": "auto",
+          "naming": "{stem}_jxl.{ext}"
+        }
+      }
+    }
+  ]
+}

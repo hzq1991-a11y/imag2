@@ -1,0 +1,21 @@
+{
+  "schema_version": 3,
+  "name": "JXL to original JPEG — no pixel fallback",
+  "nodes": [
+    {"id": "source", "inputs": [], "kind": {"type": "source"}},
+    {
+      "id": "original",
+      "inputs": ["source"],
+      "kind": {
+        "type": "export",
+        "export": {
+          "encoder": {"format": "jxl_to_jpeg"},
+          "metadata": "preserve",
+          "color": "preserve_icc",
+          "backend": "auto",
+          "naming": "{stem}.{ext}"
+        }
+      }
+    }
+  ]
+}

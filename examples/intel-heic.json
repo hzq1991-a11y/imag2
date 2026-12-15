@@ -1,0 +1,11 @@
+{
+  "schema_version": 3,
+  "name": "Intel oneVPL HEIC · sRGB 8-bit 4:2:0",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"gpu","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"heic","quality":88,"bit_depth":8,"chroma":"cs420","speed":"balanced"},
+      "metadata":"strip","color":"convert_srgb","backend":"intel","naming":"{stem}_intel8.{ext}"
+    }}}
+  ]
+}

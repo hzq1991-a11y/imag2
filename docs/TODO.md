@@ -4,7 +4,8 @@
 
 - [x] 修复 CLI 报告与计划输出/目录冲突、晚期报告错误隐藏结果，以及 recent 工作流索引覆盖文档；定向回归通过。
 - [x] 修复硬件 subsample/bandfold/bandunfold 几何、显式 TIFF 单页元数据和 WebP scale 原图预算；两厂商定向回归通过。
-- [x] 本轮最终格式、严格 Clippy 与工作区全部含 ignored 测试门禁通过，0 失败、0 忽略；交接与恢复说明已更新，未生成新发布包。
+- [x] 本轮最终格式、严格 Clippy 与工作区全部含 ignored 测试门禁通过，0 失败、0 忽略；交接与恢复说明已更新。
+- [x] 发布 v32：生成 `out/imag2-v32-windows-x64.zip`，隔离解压验证 `doctor`、软件 sRGB PNG、NVIDIA/Intel HEIC Alpha 编解码及桌面启动；推送公开 `main`、标签 `v32` 并上传 GitHub Release 资产（35,129,674 B，169 项，SHA-256 `965e7f9ed9bde358226a3cdb3e4bec99da55dcceb12e2907b2cd2b2ddc0659e5`）。详见 [Release v32](https://github.com/hzq1991-a11y/imag2/releases/tag/v32)。
 - [ ] 按明确用例扩展硬件已验证几何动作名单；对其余显式 loader 继续逐项审查原图与加载后预算，不能依靠默认尺寸不变的推断放行。
 
 ## v31 · 处理流程审查（2026-12-15）

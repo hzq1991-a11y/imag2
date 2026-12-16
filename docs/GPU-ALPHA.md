@@ -1,6 +1,6 @@
 # PNG Alpha 硬件编码规范证据与生产接入（v29–v30）
 
-2026-12-15，本机 NVIDIA NVENC 与 Intel oneVPL。v30 起，本项目输出的 HEIC 支持保留透明度：主图与隐藏的全范围 4:2:0 Alpha 辅助图分别硬件编码为 HEVC，再由 [alpha.rs](../crates/imag2-adapters/src/hardware/alpha.rs) 写成双 item HEIF。AVIF 保留 Alpha 的硬件输出按用户决策不实现，也不做“主图硬件 + Alpha 软件单色”的混合路径；动作执行后无 Alpha 时仍可硬编 AVIF/HEIC，`flatten` 行为不变。软件编码路径和最新已打包版本（v27）边界不受本轮影响。
+2026-12-15，本机 NVIDIA NVENC 与 Intel oneVPL。v30 起，本项目输出的 HEIC 支持保留透明度：主图与隐藏的全范围 4:2:0 Alpha 辅助图分别硬件编码为 HEVC，再由 [alpha.rs](../crates/imag2-adapters/src/hardware/alpha.rs) 写成双 item HEIF。AVIF 保留 Alpha 的硬件输出按用户决策不实现，也不做“主图硬件 + Alpha 软件单色”的混合路径；动作执行后无 Alpha 时仍可硬编 AVIF/HEIC，`flatten` 行为不变。软件编码路径保持原有边界；该能力从 v32 发布包起随包提供。
 
 ## 三层证据
 

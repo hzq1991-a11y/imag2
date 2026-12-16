@@ -420,6 +420,8 @@ fn execute_job(
             ));
         }
     }
+    #[cfg(windows)]
+    verify_windows_temporary_identity(&temporary)?;
     let source_check_start = Instant::now();
     paths::check_fingerprint(&job.source, fingerprint, plan.scheduler.max_input_bytes)?;
     report.timings.source_check_ms += milliseconds(source_check_start.elapsed());
@@ -451,6 +453,68 @@ fn execute_job(
     report.hash = Some(hash);
     report.verification = Some(verification);
     report.state = JobState::Succeeded;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn verify_windows_temporary_identity(temporary: &tempfile::NamedTempFile) -> Result<()> {
+    use std::{
+        ffi::c_void,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    };
+
+    // Stable Win32 API: std's Windows file-index metadata accessors are unstable.
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileInformation {
+        attributes: u32,
+        creation_time: [u32; 2],
+        last_access_time: [u32; 2],
+        last_write_time: [u32; 2],
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: *mut c_void, information: *mut FileInformation) -> i32;
+    }
+    fn information(file: &fs::File) -> std::io::Result<FileInformation> {
+        let mut information = FileInformation::default();
+        // SAFETY: file owns a live handle and information has the Win32
+        // BY_HANDLE_FILE_INFORMATION layout and remains writable for this call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(information)
+    }
+    let verification_error =
+        |error: std::io::Error| Error::coded(ErrorKind::VerificationFailed, error.to_string());
+    // Open the path itself, not its reparse target. Without BACKUP_SEMANTICS
+    // directories cannot be opened; also reject either attribute explicitly.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let path_file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(temporary.path())
+        .map_err(verification_error)?;
+    let path = information(&path_file).map_err(verification_error)?;
+    let handle = information(temporary.as_file()).map_err(verification_error)?;
+    if path.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || path.volume_serial_number != handle.volume_serial_number
+        || path.file_index_high != handle.file_index_high
+        || path.file_index_low != handle.file_index_low
+    {
+        return Err(Error::coded(
+            ErrorKind::VerificationFailed,
+            "backend replaced its temporary file",
+        ));
+    }
     Ok(())
 }
 

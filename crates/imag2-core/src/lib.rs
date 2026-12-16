@@ -549,7 +549,11 @@ impl ImageJob {
     /// Route a hardware export by target format, otherwise by input format.
     /// Reconstruction stays on its dedicated byte-preserving path.
     pub fn hardware_backend(&self) -> Option<&'static str> {
-        if self.export.encoder.is_reconstruction() || self.native_vips() {
+        // libvips operations are ordinary pixel steps for the GPU backend;
+        // only a libvips container encoder leaves the hardware encode route.
+        if self.export.encoder.is_reconstruction()
+            || matches!(self.export.encoder, EncoderConfig::Vips { .. })
+        {
             return None;
         }
         let (avif, heic) = match self.export.backend {
@@ -750,5 +754,42 @@ mod quantization_tests {
                 assert!(serde_json::from_value::<EncoderConfig>(encoder.clone()).is_err());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hardware_route_tests {
+    use super::*;
+
+    fn hardware_job(operation: Operation) -> ImageJob {
+        ImageJob {
+            source: PathBuf::from("alpha.png"),
+            operations: vec![operation],
+            export: ExportSpec {
+                encoder: EncoderConfig::Avif {
+                    quality: 75,
+                    bit_depth: 8,
+                    chroma: Chroma::Cs420,
+                    speed: Speed::Balanced,
+                    quantization: Quantization::Standard,
+                },
+                metadata: MetadataPolicy::Strip,
+                color: ColorPolicy::ConvertSrgb,
+                backend: BackendPreference::Auto,
+                naming: "{stem}_out.{ext}".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn hardware_route_accepts_libvips_operations_before_encoding() {
+        let flatten = Operation::Vips {
+            name: "flatten".into(),
+            args: Default::default(),
+        };
+        assert_eq!(
+            hardware_job(flatten).hardware_backend(),
+            Some("nvidia-avif")
+        );
     }
 }

@@ -97,6 +97,8 @@ pub(super) fn check_options(job: &ImageJob) -> Result<()> {
                     | "smartcrop"
                     | "extract_area"
                     | "embed"
+                    | "flatten"
+                    | "extract_band"
                     | "gravity"
                     | "replicate"
                     | "wrap"
@@ -307,5 +309,32 @@ pub(super) fn detail(color: ColorPolicy, had_profile: bool) -> &'static str {
         ColorPolicy::ConvertSrgb => {
             "convert_srgb: embedded profile converted before operations; sRGB profile embedded"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use imag2_core::{BackendPreference, ExportSpec};
+
+    #[test]
+    fn flatten_is_allowed_with_the_srgb_color_policy() {
+        let job = ImageJob {
+            source: PathBuf::from("alpha.png"),
+            operations: vec![Operation::Vips {
+                name: "flatten".into(),
+                args: Default::default(),
+            }],
+            export: ExportSpec {
+                encoder: EncoderConfig::Png {
+                    compression: PngCompression::Fast,
+                },
+                metadata: MetadataPolicy::Strip,
+                color: ColorPolicy::ConvertSrgb,
+                backend: BackendPreference::Vips,
+                naming: "{stem}.{ext}".into(),
+            },
+        };
+        check_options(&job).expect("flatten neither converts nor replaces the working color space");
     }
 }

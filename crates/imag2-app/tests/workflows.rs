@@ -400,11 +400,93 @@ fn broken_recent_records_and_unwritable_recent_destination_do_not_block_files() 
     assert!(blocked.recent().is_empty());
     assert_eq!(fs::read(file_parent).unwrap(), b"keep");
     let collision = WorkflowFileStore::new(&path);
-    collision.open(&path).unwrap();
-    collision
-        .save(&path, &workflow(), Some(&saved.revision))
-        .unwrap();
+    assert_eq!(
+        collision.open(&path).unwrap_err().kind(),
+        ErrorKind::SourceProtected
+    );
+    assert_eq!(
+        collision
+            .save(&path, &workflow(), Some(&saved.revision))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::SourceProtected
+    );
     assert_eq!(value(&load_workflow(&path).unwrap()), value(&workflow()));
+}
+
+#[test]
+fn recent_bookkeeping_path_cannot_be_saved_as_a_document_even_through_aliases() {
+    let directory = tempfile::tempdir().unwrap();
+    let recent = directory.path().join("missing/recent.json");
+    let store = WorkflowFileStore::new(&recent);
+    assert_eq!(
+        store.save(&recent, &workflow(), None).unwrap_err().kind(),
+        ErrorKind::SourceProtected
+    );
+    assert!(!recent.parent().unwrap().exists());
+    fs::create_dir_all(recent.parent().unwrap()).unwrap();
+    fs::create_dir(directory.path().join("alias")).unwrap();
+    let alias = directory.path().join("alias/../missing/recent.json");
+    assert_eq!(
+        store.save(&alias, &workflow(), None).unwrap_err().kind(),
+        ErrorKind::SourceProtected
+    );
+    assert!(!recent.exists());
+    #[cfg(windows)]
+    assert_eq!(
+        store
+            .save(&recent.with_file_name("RECENT.JSON"), &workflow(), None)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::SourceProtected
+    );
+}
+
+#[test]
+fn legacy_document_at_recent_path_survives_opening_and_saving_other_documents() {
+    let directory = tempfile::tempdir().unwrap();
+    let recent = directory.path().join("recent.json");
+    let store = WorkflowFileStore::new(&recent);
+    // Simulate a document accepted at this path by an older version, including
+    // its UTF-8 BOM. A subsequent operation must preserve every original byte.
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend(serde_json::to_vec_pretty(&workflow()).unwrap());
+    fs::write(&recent, &bytes).unwrap();
+    assert_eq!(
+        store.open(&recent).unwrap_err().kind(),
+        ErrorKind::SourceProtected
+    );
+    let other = directory.path().join("other.json");
+    let created = store.save(&other, &workflow(), None).unwrap();
+    assert!(
+        created
+            .diagnostic
+            .as_deref()
+            .unwrap()
+            .contains("valid workflow")
+    );
+    let opened = store.open(&other).unwrap();
+    assert!(
+        opened
+            .diagnostic
+            .as_deref()
+            .unwrap()
+            .contains("valid workflow")
+    );
+    let mut updated = workflow();
+    updated.name.push('!');
+    let saved = store
+        .save(&other, &updated, Some(&opened.revision))
+        .unwrap();
+    assert!(
+        saved
+            .diagnostic
+            .as_deref()
+            .unwrap()
+            .contains("valid workflow")
+    );
+    assert_eq!(fs::read(&recent).unwrap(), bytes);
+    assert_eq!(value(&load_workflow(&other).unwrap()), value(&updated));
 }
 
 #[test]

@@ -245,12 +245,11 @@ impl PreviewService {
         {
             job.export.backend = BackendPreference::Auto;
         }
-        // Hardware and raster display paths cannot convert a tagged frame at
-        // the end of the operation chain. Keep their previous pre-operation
-        // conversion behavior; libvips paths convert after all operations.
-        if job.export.color == ColorPolicy::PreserveIcc
-            && (job.hardware_backend().is_some() || job.export.backend == BackendPreference::Raster)
-        {
+        // Hardware display paths convert tagged frames before operations;
+        // libvips paths convert after all operations. Raster cannot convert
+        // profiles: retain PreserveIcc so its display finisher accepts untagged
+        // pixels and explicitly rejects any unconverted source profile.
+        if job.export.color == ColorPolicy::PreserveIcc && job.hardware_backend().is_some() {
             job.export.color = ColorPolicy::ConvertSrgb;
         }
         let backend = self.0.app.registry.select(&job)?;

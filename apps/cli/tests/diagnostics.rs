@@ -36,6 +36,119 @@ fn global_failure_is_json_with_a_stable_code() {
     assert!(error["message"].is_string());
 }
 
+fn report_fixture(root: &Path) {
+    image::RgbImage::from_pixel(16, 16, image::Rgb([30, 80, 120]))
+        .save(root.join("input.png"))
+        .unwrap();
+    let mut workflow = Workflow::example();
+    for node in &mut workflow.nodes {
+        if let NodeKind::Export { export } = &mut node.kind {
+            export.encoder = EncoderConfig::Png {
+                compression: PngCompression::Fast,
+            };
+            export.naming = "{stem}.{ext}".into();
+        }
+    }
+    imag2_app::save_workflow(&root.join("workflow.json"), &workflow).unwrap();
+}
+
+#[test]
+fn report_output_alias_is_rejected_before_run_or_resume() {
+    for mode in ["run", "manifest", "resume"] {
+        let root = TempDir::new().unwrap();
+        report_fixture(root.path());
+        let mut args = vec![
+            "run",
+            "--workflow",
+            "workflow.json",
+            "input.png",
+            "--output",
+            "outputs",
+            "--report",
+            "outputs/../outputs/input.png",
+        ];
+        if mode == "manifest" {
+            args.extend(["--manifest", "batch.jsonl"]);
+        } else if mode == "resume" {
+            let app = imag2_app::AppService::new(Default::default());
+            let req = BatchRequest {
+                workflow: imag2_app::load_workflow(&root.path().join("workflow.json")).unwrap(),
+                inputs: vec![root.path().join("input.png")],
+                output_dir: root.path().join("outputs"),
+                collision: CollisionPolicy::Error,
+                scheduler: Default::default(),
+            };
+            drop(
+                app.create_batch_manifest(&root.path().join("batch.jsonl"), &req, false)
+                    .unwrap(),
+            );
+            args = vec![
+                "resume",
+                "batch.jsonl",
+                "--report",
+                "outputs/../outputs/input.png",
+            ];
+        }
+        let (status, _, stderr) = invoke(root.path(), &args);
+        assert_eq!(status.code(), Some(2), "{mode}: {stderr}");
+        assert!(!stderr.contains("batch_started"), "{mode}: {stderr}");
+        assert!(!root.path().join("outputs/input.png").exists(), "{mode}");
+        assert!(stderr.contains("output_conflict"), "{mode}: {stderr}");
+    }
+}
+
+#[test]
+fn invalid_report_parent_does_not_run_the_batch() {
+    let root = TempDir::new().unwrap();
+    report_fixture(root.path());
+    fs::write(root.path().join("not-a-directory"), b"keep").unwrap();
+    let (status, _, stderr) = invoke(
+        root.path(),
+        &[
+            "run",
+            "--workflow",
+            "workflow.json",
+            "input.png",
+            "--output",
+            "outputs",
+            "--report",
+            "not-a-directory/report.json",
+        ],
+    );
+    assert_eq!(status.code(), Some(2));
+    assert!(!stderr.contains("batch_started"), "{stderr}");
+    assert!(!root.path().join("outputs/input.png").exists());
+    assert_eq!(
+        fs::read(root.path().join("not-a-directory")).unwrap(),
+        b"keep"
+    );
+}
+
+#[test]
+fn report_file_cannot_be_an_ancestor_or_child_of_a_planned_output() {
+    for report in ["outputs", "outputs/input.png/report.json"] {
+        let root = TempDir::new().unwrap();
+        report_fixture(root.path());
+        let (status, _, stderr) = invoke(
+            root.path(),
+            &[
+                "run",
+                "--workflow",
+                "workflow.json",
+                "input.png",
+                "--output",
+                "outputs",
+                "--report",
+                report,
+            ],
+        );
+        assert_eq!(status.code(), Some(2), "{stderr}");
+        assert!(!stderr.contains("batch_started"), "{stderr}");
+        assert!(stderr.contains("output_conflict"), "{stderr}");
+        assert!(!root.path().join("outputs").exists());
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn native_paths_in_cli_output_and_dependency_diagnostics() {

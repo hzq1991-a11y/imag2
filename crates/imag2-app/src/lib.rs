@@ -107,19 +107,21 @@ pub fn import_paths(paths: &[PathBuf], recursive: bool, max_files: usize) -> Res
     if max_files == 0 {
         return Err(Error::Invalid("max_files must be positive".into()));
     }
+    let traversal_limit = max_files.saturating_mul(10).max(1000);
+    let traversal_error =
+        || Error::coded(ErrorKind::BudgetExceeded, "import traversal limit exceeded");
+    if paths.len() > traversal_limit {
+        return Err(traversal_error());
+    }
+    // Charge paths when discovered, before storing or filtering them. Charging
+    // only popped entries lets one wide directory allocate an unbounded queue,
+    // and never counts skipped temporary files or non-recursive directories.
+    let mut discovered = paths.len();
     let mut queue: Vec<_> = paths.iter().map(native_path).collect();
     let mut files = BTreeSet::new();
     let mut directories = BTreeSet::new();
     let mut skipped = Vec::new();
-    let mut visited = 0_usize;
     while let Some(path) = queue.pop() {
-        visited += 1;
-        if visited > max_files.saturating_mul(10).max(1000) {
-            return Err(Error::coded(
-                ErrorKind::BudgetExceeded,
-                "import traversal limit exceeded",
-            ));
-        }
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|error| Error::coded(ErrorKind::SourceUnreadable, error.to_string()))?;
         if metadata.file_type().is_symlink() {
@@ -132,6 +134,10 @@ pub fn import_paths(paths: &[PathBuf], recursive: bool, max_files: usize) -> Res
                 continue;
             }
             for entry in std::fs::read_dir(&path)? {
+                if discovered == traversal_limit {
+                    return Err(traversal_error());
+                }
+                discovered += 1;
                 let entry = entry?;
                 if entry.file_type()?.is_dir() && !recursive {
                     continue;

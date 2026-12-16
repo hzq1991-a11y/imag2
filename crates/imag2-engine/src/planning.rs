@@ -63,6 +63,19 @@ pub struct BatchPlan {
     pub(crate) source_keys: Arc<HashSet<String>>,
 }
 
+impl BatchPlan {
+    /// Check a report destination against all planned sources and outputs.
+    /// This is read-only; the final report must still be published no-clobber.
+    pub fn validate_report_path(&self, path: &Path) -> Result<()> {
+        paths::validate_report_path(
+            path,
+            self.jobs
+                .iter()
+                .flat_map(|job| [job.source.as_path(), job.output.as_path()]),
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum OutputRoots {
     Shared(PathBuf),

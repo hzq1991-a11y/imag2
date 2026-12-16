@@ -2,20 +2,20 @@
 
 **流程优先的 Windows x64 原生批量图像工作站**：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。把硬件编解码、无损归档、逐字节重构和完整 libvips 参数放进同一个可预览、可预检、可批量恢复的图形界面。
 
-当前版本 **v27**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
+当前版本 **v32**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
 
 ## 核心优势
 
 ### 1. AVIF / HEIC 硬件编解码：直接使用 NVIDIA 与 Intel 硬件
 
 - **双厂商直连**：默认通过 NVIDIA NVENC/NVDEC SDK 编解码，显式 `intel` 后端通过 Intel oneVPL；直接使用系统驱动，无需安装 CUDA Toolkit 或 FFmpeg。FFmpeg 只保留为可选的兼容桥。
-- **HEIC 与 AVIF 都支持**：两家硬件后端均提供 AVIF（AV1）和 HEIC（HEVC）的 8/10 位单帧硬件编码、解码与跨格式转码；实际能力以 `imag2 doctor --gpu` 的运行时探测结果为准。
+- **HEIC 与 AVIF 都支持**：两家硬件后端均提供 AVIF（AV1）和 HEIC（HEVC）的 8/10 位单帧硬件编码、解码与跨格式转码；HEIC 从 v30 起还可通过双图硬件编码保留透明度，Alpha 采用有损编码并独立回读核验。AVIF 硬件导出要求动作后的图像无 Alpha，可先用 `flatten` 合成背景。实际能力以 `imag2 doctor --gpu` 的运行时探测结果为准。
 - **原始 YUV 留在显存**：符合条件且位深相同的 AVIF/HEIC 转码直接传递 NV12/P010，不把中间原始帧复制回 CPU。偶数对齐裁剪、90/180/270 度旋转、水平/垂直翻转可由 NVIDIA CUDA 内核或 Intel VPP 在显存中完成。
 - **标准量化之外还有 IQ / IQ+**：标准量化、空间/分段自适应量化以及自定义 Delta QP 图在两家后端均可选择；RGB8 转 YUV 时可使用 `cs420_hq` 高质量色度采样，原 YUV 直通时保留源色度。
 - **不是“转出去就算成功”**：每个硬件输出都由独立构建的 libheif/libde265 重新完整解码，核对尺寸、位深与像素；跨 NVIDIA/Intel 的硬解码结果在测试语料上逐字节一致。
-- **元数据与 ICC 可审计**：硬件输出支持 Strip / Preserve / RemoveGps 与 Unmanaged / PreserveIcc / ConvertSrgb；EXIF、XMP 和 RGB ICC 写回后独立逐字节读回核验。详见 [SDK 直连](docs/GPU-DIRECT.md)、[HEIC](docs/GPU-HEIC.md)、[AVIF](docs/GPU-AVIF.md) 和 [HEIF 输入](docs/HEIF-INPUT.md)。
+- **元数据与 ICC 可审计**：硬件输出支持 Strip / Preserve / RemoveGps 与 Unmanaged / PreserveIcc / ConvertSrgb；EXIF、XMP 和 RGB ICC 写回后独立逐字节读回核验。详见 [SDK 直连](docs/GPU-DIRECT.md)、[HEIC](docs/GPU-HEIC.md)、[HEIC Alpha](docs/GPU-ALPHA.md)、[AVIF](docs/GPU-AVIF.md) 和 [HEIF 输入](docs/HEIF-INPUT.md)。
 
-适用边界：当前硬件路径面向不透明、SDR、单帧、4:2:0、宽高为 256–8192 偶数且受设备限制的图像；缩放、调色和跨位深仍走 CPU RGB8。第三方 HEIF 的网格、多图、辅助图和增益图未完整开放。需要支持相应格式的显卡与驱动（NVIDIA 测试基线为驱动 610.0+）。
+适用边界：当前硬件路径面向 SDR、单帧、4:2:0、宽高为 256–8192 偶数且受设备限制的图像；AVIF 硬件导出要求无 Alpha，HEIC 支持本项目规范双图的透明度；缩放、调色和跨位深仍走 CPU RGB8。第三方 HEIF 的网格、多图、辅助图和增益图未完整开放。需要支持相应格式的显卡与驱动（NVIDIA 测试基线为驱动 610.0+）。
 
 ### 2. DNG → JPEG XL：原始样本无损压缩与可逆恢复
 
@@ -47,6 +47,7 @@
 - **DAG 工作流**：一个输入可派生多个导出分支，参数化保存，旧 schema 自动迁移。
 - **安全提交**：源文件指纹复核、临时文件编码、独立解码/字节验证、无覆盖原子提交；失败不污染原片或已有输出。
 - **批量与恢复**：有界队列、内存准入、取消与失败隔离；CLI 支持 `--manifest` 和 `resume`，中断后继续未完成项，已完成项核对后跳过。
+- **流程边界加固**：v31/v32 修复目录导入预算、Windows 临时文件身份校验、最近工作流索引保护、CLI 报告路径冲突、显式 TIFF 单页页数标记及 JPEG/WebP 加载器原图预算；硬件导出只接受已确认尺寸语义的 libvips 动作，未验证动作会提前提示使用软件导出。
 - **桌面与 CLI 同源**：桌面负责浏览、编辑、预览和队列；命令行提供诊断、预检、批处理和结构化报告，适合脚本化。
 
 ## 快速开始

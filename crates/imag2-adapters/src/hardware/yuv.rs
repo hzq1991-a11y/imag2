@@ -312,7 +312,8 @@ impl Region {
 
     pub fn plan(layout: &super::Layout, depth: u8, ops: &[Operation]) -> Option<Self> {
         let info = &layout.info;
-        if depth != info.bits_per_channel
+        if info.has_alpha
+            || depth != info.bits_per_channel
             || !(2..=8192).contains(&info.width)
             || !(2..=8192).contains(&info.height)
             || layout.full_range

@@ -12,7 +12,7 @@ The release archive contains prebuilt runtime libraries and metadata from these 
 
 | Component | Version | License / upstream terms |
 | --- | --- | --- |
-| imag2 | v27 | GPL-3.0-or-later |
+| imag2 | v32 | GPL-3.0-or-later |
 | libvips | 8.19.0 | LGPL-2.1-or-later |
 | libjxl | 0.13.0 | BSD-3-Clause; additional notices in upstream `licenses/` |
 | Little CMS (lcms2) | 2.20 | MIT |

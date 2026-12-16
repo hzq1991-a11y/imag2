@@ -70,6 +70,47 @@ fn directory_import_skips_interrupted_temporary_images() {
 }
 
 #[test]
+fn directory_import_counts_filtered_entries_toward_traversal_budget() {
+    for temporary_files in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..999 {
+            let path = dir.path().join(format!(".imag2-{index}.png"));
+            if temporary_files {
+                std::fs::write(path, b"partial").unwrap();
+            } else {
+                std::fs::create_dir(path).unwrap();
+            }
+        }
+        // The explicit root plus 999 directory entries fits the minimum budget.
+        let inputs = [dir.path().to_owned()];
+        let imported = import_paths(&inputs, false, 1).unwrap();
+        assert!(imported.files.is_empty());
+        assert_eq!(
+            imported.skipped.len(),
+            if temporary_files { 999 } else { 0 }
+        );
+        std::fs::write(dir.path().join(".imag2-over-limit.png"), b"partial").unwrap();
+        assert_eq!(
+            import_paths(&inputs, false, 1)
+                .map(|_| ())
+                .expect_err("filtered entries must count toward the traversal limit")
+                .kind(),
+            ErrorKind::BudgetExceeded
+        );
+    }
+}
+
+#[test]
+fn import_rejects_excess_initial_paths_before_accessing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = vec![dir.path().join("missing.png"); 1001];
+    assert_eq!(
+        import_paths(&inputs, false, 1).unwrap_err().kind(),
+        ErrorKind::BudgetExceeded
+    );
+}
+
+#[test]
 fn app_service_runs_real_images_and_leaves_source_intact() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("photo.png");

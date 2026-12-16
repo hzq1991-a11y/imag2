@@ -311,6 +311,40 @@ pub(crate) fn is_occupied(path: &Path) -> Result<bool> {
     }
 }
 
+/// Validate an auxiliary report without creating directories or reserving a
+/// final path. Publication must still use a no-clobber operation.
+pub(crate) fn validate_report_path<'a>(
+    path: &Path,
+    mut protected: impl Iterator<Item = &'a Path>,
+) -> Result<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| Error::Invalid("invalid report filename".into()))?;
+    validate_filename(name)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let destination = resolve_directory(parent)?.join(name);
+    let key = path_key(&destination);
+    let separator = std::path::MAIN_SEPARATOR;
+    if is_occupied(&destination)?
+        || protected.any(|p| {
+            let other = path_key(p);
+            key == other
+                || key.starts_with(&format!("{other}{separator}"))
+                || other.starts_with(&format!("{key}{separator}"))
+        })
+    {
+        return Err(Error::coded(
+            ErrorKind::OutputConflict,
+            "report path exists or conflicts with a batch source/output; choose a distinct new path",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn protect_source(output: &Path, source_keys: &HashSet<String>) -> Result<()> {
     protect_source_including(output, source_keys, None)
 }

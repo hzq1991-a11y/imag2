@@ -80,7 +80,7 @@ fn boxes(mut data: &[u8]) -> Result<(&[u8], &[u8], &[u8])> {
 fn fields(meta: &[u8]) -> Result<&[u8]> {
     child(child(meta, b"iprp")?, b"ipco")
 }
-fn validate(exif: Option<&[u8]>, xmp: Option<&[u8]>, icc: Option<&[u8]>) -> Result<()> {
+pub(super) fn validate(exif: Option<&[u8]>, xmp: Option<&[u8]>, icc: Option<&[u8]>) -> Result<()> {
     if exif.map_or(0, <[u8]>::len) + xmp.map_or(0, <[u8]>::len) > META_LIMIT
         || icc.is_some_and(|p| p.len() > ICC_LIMIT)
     {

@@ -1,5 +1,6 @@
 //! Typed seams for oneVPL/NVENC and a replaceable HEIF container adapter.
 //! No GPU is advertised as usable until native session + still-image tests pass.
+mod alpha;
 mod avif;
 mod bmff;
 mod codec;

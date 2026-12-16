@@ -17,6 +17,14 @@ fn unsupported() -> Error {
 }
 
 pub(super) fn validate(config: &[u8], size: (u32, u32), depth: u8) -> Result<()> {
+    validate_range(config, size, depth, false)
+}
+
+pub(super) fn validate_alpha(config: &[u8], size: (u32, u32), depth: u8) -> Result<()> {
+    validate_range(config, size, depth, true)
+}
+
+fn validate_range(config: &[u8], size: (u32, u32), depth: u8, full_range: bool) -> Result<()> {
     let (header, mut arrays) = config.split_at_checked(23).ok_or_else(invalid)?;
     // 8-bit NVENC also advertises Main 10 compatibility. oneVPL marks
     // only Main. Both must match the original VPS and SPS below.
@@ -53,7 +61,7 @@ pub(super) fn validate(config: &[u8], size: (u32, u32), depth: u8) -> Result<()>
     }
     v.expect(1, 0)?; // no extension
     v.finish()?;
-    sequence(&sps, ptl, size, depth)?;
+    sequence(&sps, ptl, size, depth, full_range)?;
     picture(&pps)
 }
 
@@ -105,6 +113,19 @@ fn rbsp(nal: &[u8]) -> Result<Vec<u8>> {
 /// Build a complete hvcC from the actual unescaped profile_tier_level,
 /// retaining the escaped NAL payloads for decoding.
 pub(super) fn config(sets: [&[u8]; 3], size: (u32, u32), depth: u8) -> Result<Vec<u8>> {
+    config_range(sets, size, depth, false)
+}
+
+pub(super) fn config_alpha(sets: [&[u8]; 3], size: (u32, u32), depth: u8) -> Result<Vec<u8>> {
+    config_range(sets, size, depth, true)
+}
+
+fn config_range(
+    sets: [&[u8]; 3],
+    size: (u32, u32),
+    depth: u8,
+    full_range: bool,
+) -> Result<Vec<u8>> {
     if !matches!(depth, 8 | 10) || sets.iter().any(|nal| !(3..=1024).contains(&nal.len())) {
         return Err(unsupported());
     }
@@ -118,7 +139,7 @@ pub(super) fn config(sets: [&[u8]; 3], size: (u32, u32), depth: u8) -> Result<Ve
         config.extend_from_slice(&(nal.len() as u16).to_be_bytes());
         config.extend_from_slice(nal);
     }
-    validate(&config, size, depth)?;
+    validate_range(&config, size, depth, full_range)?;
     Ok(config)
 }
 
@@ -192,7 +213,7 @@ impl<'a> Bits<'a> {
     }
 }
 
-fn sequence(data: &[u8], ptl: &[u8], size: (u32, u32), depth: u8) -> Result<()> {
+fn sequence(data: &[u8], ptl: &[u8], size: (u32, u32), depth: u8, full_range: bool) -> Result<()> {
     let mut s = Bits::new(data);
     s.expect(8, 1)?; // VPS 0, one nested sublayer
     s.profile(ptl)?;
@@ -245,7 +266,8 @@ fn sequence(data: &[u8], ptl: &[u8], size: (u32, u32), depth: u8) -> Result<()> 
         s.expect(8, 1)?;
     } // square pixels
     s.expect(2, 1)?; // no overscan, video signal type present
-    s.expect(5, 0b10101)?; // unspecified video format, limited range, color description
+    // Require the exact range at the VUI bit, not just the container nclx.
+    s.expect(5, if full_range { 0b10111 } else { 0b10101 })?;
     s.expect(24, 0x01_0d_01)?;
     s.expect(5, 0)?; // no chroma location, neutral chroma, fields or extra display crop
     if s.flag()? {

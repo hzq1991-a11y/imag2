@@ -46,9 +46,72 @@ fn preset(speed: Speed) -> i32 {
     }
 }
 
+/// Alpha is a full-range luma plane, not RGB converted to limited-range YUV.
+fn alpha_yuv(alpha: &image::GrayImage, depth: u8, cancel: &CancellationToken) -> Result<Vec<u8>> {
+    cancel.check()?;
+    let (w, h) = alpha.dimensions();
+    if !(256..=8192).contains(&w) || !(256..=8192).contains(&h) || (w | h) & 1 != 0 {
+        return Err(Error::Invalid(
+            "HEVC alpha requires even dimensions from 256 through 8192".into(),
+        ));
+    }
+    let length = yuv::extent(w as usize, h as usize, depth)?;
+    let pixels = w as usize * h as usize;
+    if alpha.as_raw().len() != pixels {
+        return Err(Error::Invalid("invalid HEVC alpha plane length".into()));
+    }
+    let mut output = vec![0; length];
+    if depth == 8 {
+        output[..pixels].copy_from_slice(alpha.as_raw());
+        output[pixels..].fill(128);
+    } else {
+        for (row, input) in output[..pixels * 2]
+            .chunks_exact_mut(w as usize * 2)
+            .zip(alpha.as_raw().chunks_exact(w as usize))
+        {
+            cancel.check()?;
+            for (sample, &value) in row.as_chunks_mut::<2>().0.iter_mut().zip(input) {
+                let value = u16::from(value);
+                sample.copy_from_slice(&((value * 4 + value / 64) << 6).to_le_bytes());
+            }
+        }
+        for sample in output[pixels * 2..].as_chunks_mut::<2>().0 {
+            sample.copy_from_slice(&(512u16 << 6).to_le_bytes());
+        }
+    }
+    cancel.check()?;
+    Ok(output)
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod ffi {
     unsafe extern "C" {
+        pub(super) fn imag2_nv_hevc_alpha(
+            width: i32,
+            height: i32,
+            depth: i32,
+            speed: i32,
+            input: *const u8,
+            len: usize,
+            output: *mut u8,
+            capacity: usize,
+            written: *mut usize,
+            error: *mut u8,
+            error_cap: usize,
+        ) -> i32;
+        pub(super) fn imag2_vpl_hevc_alpha(
+            width: i32,
+            height: i32,
+            depth: i32,
+            speed: i32,
+            input: *const u8,
+            len: usize,
+            output: *mut u8,
+            capacity: usize,
+            written: *mut usize,
+            error: *mut u8,
+            error_cap: usize,
+        ) -> i32;
         pub(super) fn imag2_nv_transcode(
             t: *const super::Transcode,
             input: *const u8,
@@ -105,6 +168,32 @@ mod ffi {
         ) -> i32;
         #[cfg(test)]
         pub(super) fn imag2_vpl_probe(report: *mut u8, capacity: usize) -> i32;
+        #[cfg(test)]
+        pub(super) fn imag2_nv_alpha_encode(
+            hevc: i32,
+            depth: i32,
+            input: *const u8,
+            len: usize,
+            output: *mut u8,
+            capacity: usize,
+            written: *mut usize,
+            error: *mut u8,
+            error_cap: usize,
+        ) -> i32;
+        #[cfg(test)]
+        pub(super) fn imag2_nv_alpha_probe(
+            hevc: i32,
+            depth: i32,
+            report: *mut u8,
+            capacity: usize,
+        ) -> i32;
+        #[cfg(test)]
+        pub(super) fn imag2_vpl_alpha_probe(
+            hevc: i32,
+            depth: i32,
+            report: *mut u8,
+            capacity: usize,
+        ) -> i32;
     }
 }
 
@@ -119,6 +208,81 @@ impl Vendor {
             Self::Nvidia => "NVIDIA Video Codec SDK 13.1 / CUDA 0",
             Self::Intel => "Intel oneVPL HW / D3D11",
         }
+    }
+    /// Encode independent HEVC alpha as raw Annex B, with fixed quality 100 and
+    /// standard quantization. This entry point does not support AV1/AVIF alpha.
+    pub fn encode_alpha(
+        self,
+        alpha: &image::GrayImage,
+        depth: u8,
+        speed: Speed,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        let input = alpha_yuv(alpha, depth, cancel)?;
+        cancel.check()?;
+        let result = self.alpha_frame(alpha.dimensions(), depth, speed, &input);
+        cancel.check()?;
+        result
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    fn alpha_frame(
+        self,
+        (w, h): (u32, u32),
+        depth: u8,
+        speed: Speed,
+        input: &[u8],
+    ) -> Result<Vec<u8>> {
+        // alpha_yuv validated dimensions, depth and input extent before allocation.
+        let capacity = w as usize * h as usize * 4 + 1024 * 1024;
+        let mut output = vec![0; capacity];
+        let mut written = 0;
+        let mut message = [0u8; 512];
+        let call = match self {
+            Self::Nvidia => ffi::imag2_nv_hevc_alpha,
+            Self::Intel => ffi::imag2_vpl_hevc_alpha,
+        };
+        // SAFETY: separate live buffers match the synchronous, bounded C ABI;
+        // both implementations validate dimensions/lengths and catch exceptions.
+        let status = unsafe {
+            call(
+                w as i32,
+                h as i32,
+                depth.into(),
+                preset(speed),
+                input.as_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                capacity,
+                &mut written,
+                message.as_mut_ptr(),
+                message.len(),
+            )
+        };
+        if status != 0 {
+            let end = message
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(message.len());
+            return Err(Error::Processing(format!(
+                "{} HEVC alpha ({status}): {}",
+                self.name(),
+                String::from_utf8_lossy(&message[..end])
+            )));
+        }
+        if written == 0 || written > capacity {
+            return Err(Error::Processing("invalid HEVC alpha output length".into()));
+        }
+        output.truncate(written);
+        if !output.starts_with(&[0, 0, 0, 1]) && !output.starts_with(&[0, 0, 1]) {
+            return Err(Error::Processing("HEVC alpha output is not Annex B".into()));
+        }
+        Ok(output)
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+    fn alpha_frame(self, _: (u32, u32), _: u8, _: Speed, _: &[u8]) -> Result<Vec<u8>> {
+        Err(Error::Unavailable(
+            "direct HEVC alpha SDK requires Windows x64 MSVC".into(),
+        ))
     }
     pub fn encode_yuv(
         self,
@@ -292,6 +456,218 @@ mod tests {
     use super::*;
     use imag2_core::{Axis, Operation};
     use std::fs;
+
+    #[test]
+    fn hevc_alpha_planes_preserve_full_range_and_neutral_chroma() {
+        let alpha = image::GrayImage::from_fn(256, 256, |x, _| image::Luma([x as u8]));
+        let cancel = CancellationToken::default();
+        let pixels = 256 * 256;
+        let nv12 = alpha_yuv(&alpha, 8, &cancel).unwrap();
+        assert_eq!(nv12.len(), pixels * 3 / 2);
+        assert_eq!(&nv12[..pixels], alpha.as_raw());
+        assert!(nv12[pixels..].iter().all(|&value| value == 128));
+        let p010 = alpha_yuv(&alpha, 10, &cancel).unwrap();
+        assert_eq!(p010.len(), pixels * 3);
+        for (sample, &value) in p010[..pixels * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(alpha.as_raw())
+        {
+            let actual = u16::from_le_bytes([sample[0], sample[1]]);
+            let value = u16::from(value);
+            assert_eq!(actual >> 6, value * 4 + value / 64);
+            assert_eq!(actual & 63, 0);
+        }
+        assert_eq!(u16::from_le_bytes([p010[510], p010[511]]), 1023 << 6);
+        assert!(
+            p010[pixels * 2..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|sample| u16::from_le_bytes([sample[0], sample[1]]) == 512 << 6)
+        );
+    }
+
+    #[test]
+    fn hevc_alpha_rejects_invalid_layout_and_cancelled_requests() {
+        let cancel = CancellationToken::default();
+        for (w, h) in [(0, 256), (254, 256), (256, 255), (257, 256), (8194, 256)] {
+            assert!(alpha_yuv(&image::GrayImage::new(w, h), 8, &cancel).is_err());
+        }
+        let alpha = image::GrayImage::new(256, 256);
+        for depth in [0, 9, 12, 16] {
+            assert!(alpha_yuv(&alpha, depth, &cancel).is_err());
+        }
+        cancel.cancel();
+        for vendor in [Vendor::Nvidia, Vendor::Intel] {
+            assert!(matches!(
+                vendor.encode_alpha(&alpha, 8, Speed::Balanced, &cancel),
+                Err(Error::Cancelled)
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[ignore = "requires NVIDIA and Intel HEVC hardware; writes production raw alpha to temp"]
+    fn hevc_alpha_production_raw_encode() {
+        let root = tempfile::tempdir().unwrap().keep();
+        println!("HEVC alpha raw artifacts: {}", root.display());
+        let alpha = image::GrayImage::from_fn(512, 320, |x, y| {
+            image::Luma([match x {
+                0..64 => 0,
+                64..128 => 255,
+                128..384 => (x - 128) as u8,
+                _ => (((x / 8 + y / 8) % 2) * 255) as u8,
+            }])
+        });
+        fs::write(root.join("reference.gray"), alpha.as_raw()).unwrap();
+        for (name, vendor) in [("nvidia", Vendor::Nvidia), ("intel", Vendor::Intel)] {
+            for depth in [8, 10] {
+                let raw = vendor
+                    .encode_alpha(
+                        &alpha,
+                        depth,
+                        Speed::Balanced,
+                        &CancellationToken::default(),
+                    )
+                    .unwrap();
+                let path = root.join(format!("{name}-{depth}.hevc"));
+                fs::write(&path, &raw).unwrap();
+                println!("{}: {} bytes", path.display(), raw.len());
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[ignore = "requires NVENC; emits raw streams for independent monochrome checks"]
+    fn alpha_monochrome_raw_probe() {
+        use std::io::Write;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = std::env::var_os("IMAG2_ALPHA_RAW_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| temporary.path().to_owned());
+        fs::create_dir_all(&root).unwrap();
+        let save = |name: &str, bytes: &[u8]| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(root.join(name))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        let plane: Vec<u8> = (0..320)
+            .flat_map(|y| {
+                (0..512).map(move |x| match x {
+                    0..64 => 0,
+                    64..128 => 255,
+                    128..384 => (x - 128) as u8,
+                    _ => (((x / 8 + y / 8) % 2) * 255) as u8,
+                })
+            })
+            .collect();
+        save("reference.gray", &plane);
+        for hevc in [0, 1] {
+            for depth in [8, 10] {
+                let mut input = if depth == 8 {
+                    plane.clone()
+                } else {
+                    plane
+                        .iter()
+                        .flat_map(|&v| ((u16::from(v) * 4 + u16::from(v) / 64) << 6).to_le_bytes())
+                        .collect()
+                };
+                if depth == 8 {
+                    input.resize(512 * 320 * 3 / 2, 128);
+                } else {
+                    for _ in 0..512 * 320 / 2 {
+                        input.extend_from_slice(&(512u16 << 6).to_le_bytes());
+                    }
+                }
+                let mut output = vec![0u8; 2 * 1024 * 1024];
+                let mut written = 0;
+                let mut error = [0u8; 1024];
+                // SAFETY: fixed-size, separate live buffers match the synchronous C ABI.
+                let status = unsafe {
+                    ffi::imag2_nv_alpha_encode(
+                        hevc,
+                        depth,
+                        input.as_ptr(),
+                        input.len(),
+                        output.as_mut_ptr(),
+                        output.len(),
+                        &mut written,
+                        error.as_mut_ptr(),
+                        error.len(),
+                    )
+                };
+                let end = error.iter().position(|&b| b == 0).unwrap_or(error.len());
+                assert_eq!(status, 0, "{}", String::from_utf8_lossy(&error[..end]));
+                assert!(written > 0 && written <= output.len());
+                let name = format!("nv-{depth}.{}", if hevc == 1 { "hevc" } else { "obu" });
+                save(&name, &output[..written]);
+                println!(
+                    "{}: {written} bytes; mono flag requires independent parser confirmation",
+                    root.join(name).display()
+                );
+            }
+        }
+    }
+
+    /// Unsupported monochrome is a diagnostic result, not a test failure.
+    /// Successful initialization alone does not prove valid auxiliary output.
+    #[test]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    #[ignore = "requires NVIDIA and Intel hardware; reports monochrome initialization only"]
+    fn alpha_monochrome_capability_probe() {
+        let mut rows = Vec::new();
+        for (vendor, call) in [
+            (
+                "nvidia",
+                ffi::imag2_nv_alpha_probe as unsafe extern "C" fn(i32, i32, *mut u8, usize) -> i32,
+            ),
+            (
+                "intel",
+                ffi::imag2_vpl_alpha_probe as unsafe extern "C" fn(i32, i32, *mut u8, usize) -> i32,
+            ),
+        ] {
+            for hevc in [0, 1] {
+                for depth in [8, 10] {
+                    println!("alpha init probe: {vendor} hevc={hevc} depth={depth}");
+                    let mut buffer = vec![0u8; 16384];
+                    // SAFETY: the bounded report lives through the synchronous diagnostic.
+                    let status = unsafe { call(hevc, depth, buffer.as_mut_ptr(), buffer.len()) };
+                    let end = buffer
+                        .iter()
+                        .position(|&b| b == 0)
+                        .expect("terminated report");
+                    let text = std::str::from_utf8(&buffer[..end]).unwrap();
+                    println!("{text}");
+                    rows.push(serde_json::json!({
+                        "vendor": vendor, "hevc": hevc, "depth": depth,
+                        "status": status, "report": text,
+                    }));
+                }
+            }
+        }
+        if let Some(path) = std::env::var_os("IMAG2_ALPHA_PROBE_REPORT") {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap();
+            file.write_all(serde_json::to_string_pretty(&rows).unwrap().as_bytes())
+                .unwrap();
+        }
+        assert!(
+            rows.iter().all(|row| row["status"] == 0),
+            "diagnostic infrastructure failed"
+        );
+    }
 
     #[test]
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

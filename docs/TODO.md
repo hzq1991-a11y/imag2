@@ -1,9 +1,40 @@
 # imag2 TODO
 
+## v32 · 第二轮处理流程复审（2026-12-15）
+
+- [x] 修复 CLI 报告与计划输出/目录冲突、晚期报告错误隐藏结果，以及 recent 工作流索引覆盖文档；定向回归通过。
+- [x] 修复硬件 subsample/bandfold/bandunfold 几何、显式 TIFF 单页元数据和 WebP scale 原图预算；两厂商定向回归通过。
+- [x] 本轮最终格式、严格 Clippy 与工作区全部含 ignored 测试门禁通过，0 失败、0 忽略；交接与恢复说明已更新，未生成新发布包。
+- [ ] 按明确用例扩展硬件已验证几何动作名单；对其余显式 loader 继续逐项审查原图与加载后预算，不能依靠默认尺寸不变的推断放行。
+
+## v31 · 处理流程审查（2026-12-15）
+
+- [x] 修复目录导入遍历预算、硬件 libvips 几何/loader 预检、HEIC Alpha 输出预算、Windows 临时文件身份校验、Raster ICC 快速预览与桌面预设库关闭守卫；回归和最终门禁结果见 [交接](../HANDOFF.md)。
+- [ ] 后续单独评估更多 libvips loader 及内容相关动作的硬件尺寸/内存语义；补预设库写入中关闭的实窗验收，以及网络盘、断电和身份检查后外部并发替换的故障注入。本轮文件身份回归覆盖同步替换与本地文件系统，不宣称封闭全部竞争窗口。
+
 配套：[路线图](ROADMAP.md)（为什么做、做到什么程度）与 [交接](../HANDOFF.md)（当前状态、怎么跑）。
 规则：一个任务一次提交/一次评审；每项都有可执行的验收；没有验收证据不勾选。
 优先级：**P0** 阻塞下一里程碑，**P1** 本里程碑内完成，**P2** 可延后。
 估时为单人 + AI 辅助的参考值（±50%）。
+
+## v28 · 透明 PNG 经 libvips 合并背景后硬件 AVIF/HEIC（2026-12-15）
+
+- [x] 修复硬件后端的 Alpha 判定时机：预检接受 libvips `flatten`/`extract_band` 等可能移除 Alpha 的动作，执行期在 `into_rgb8()` 前再次检查处理后的最终帧，仍含 Alpha 返回 `unsupported_format`；有 libvips 像素动作的工作流不再被 `hardware_backend()` 提前排除。`convert_srgb`/`preserve_icc` 策略白名单放行 `flatten` 与 `extract_band`。
+- [x] 514×320 透明 PNG 实测：NVIDIA AVIF 8 位（`out/v28-alpha-check/out-nvidia/alpha_gpu.avif`，SHA-256 `e2f537a025575436d6f36b4cd100c4c37d95734046f222f8eba8627d9dbcb345`）与 Intel HEIC 8 位（`out/v28-alpha-check/out-intel/alpha_intel8.heic`，SHA-256 `42d7e28aeab3584474c0ef160dc0cebcd9bcbd6fe5c529398c622ba8e322de44`）均成功并独立回读；透明区域解码为白色背景、输出无 Alpha。未加 `flatten` 的对照仍被拒绝。报告见 `out/v28-alpha-check/report-*.json`。硬件集成回归 `flatten_alpha_png_before_hardware_avif_and_heic` 与全工作区 500 项含 ignored 测试通过。
+- [x] v30 起 HEIC 保留透明度的硬件输出已接入本项目规范双 item 路径：主图与独立全范围 HEVC Alpha 分别硬件编码，使用通用 CICP `auxC`、隐藏辅助图和 `auxl`，独立 libheif 回读和 Alpha 误差报告。AVIF 保留 Alpha 按用户决策不实现并维持动作后无 Alpha 约束；需要保留透明度的 AVIF 使用软件编码。详见 [GPU-ALPHA](GPU-ALPHA.md)、[GPU-HEIC](GPU-HEIC.md)、[GPU-AVIF](GPU-AVIF.md)。
+
+## v30（已完成）· 硬件 HEIC 保留 Alpha 的设计与验收
+
+- [x] 完成单色请求探针与 NVIDIA 实际码流检查：NVENC 四项 `monoCap=0` 但初始化成功，原始 AV1 8/10 位仍 `mono_chrome=0`，HEVC 仍 `chroma_format_idc=1`；全范围标志生效。Intel 四项 monochrome 请求 Query=-3、Init=-15，4:2:0 对照全部成功。独立软件解码直接比较 Y 平面，细节与复跑见 [GPU-ALPHA](GPU-ALPHA.md)。这是明确能力边界，不是透明输出验收通过。
+- [x] AVIF 保留 Alpha 决策：当前实测不满足 `mono_chrome=1`，放弃 AVIF Alpha 硬件输出及“硬件主图 + 软件单色 Alpha”混合方案；保持动作执行后无 Alpha 的允许条件，`flatten`/`extract_band` 行为不变。
+- [x] HEIC 隔离双 item 原型通过 libheif 1.23.7 / libde265 严格回读：8/10 位 `has_alpha=true`、零警告、Alpha 与辅助 Y 逐值相等；独立 FFmpeg 与直接 Annex B libde265 输出也逐值相同。8 位参考误差 0，10 位原生最大误差 2、RGBA8 最大误差 1。[报告](../out/v29-heic-alpha-experiment/integer-reference-verified/report.json)。仅为固定样本的读取器兼容证据，尚未完成规范核验和生产接入。
+- [x] [alpha.rs](../crates/imag2-adapters/src/hardware/alpha.rs) 扩展 BMFF 写入器：`pitm=1` 主图、隐藏 `item=2`、`auxl 2→1`、通用 CICP `auxC` 与各自 `ispe`/`pixi`/`hvcC`；Alpha 为真实三分量 4:2:0 和全范围 VUI，主图保持 limited；只支持本项目规范标记的单帧 SDR 同尺寸双图。
+- [x] 主图与独立 Q100/standard 硬件 Alpha 会话一起写入临时输出，预算包含第二次会话、Alpha 输入副本和容器增长；失败不留下目标半成品。报告明确 Alpha 有损、原生/归一化 MAE、最大误差及端点误差，不宣称无损；超出门槛返回明确失败。
+- [x] `heic.rs`、`stream.rs`、`hevc.rs` 和 `readback.rs` 严格验证本项目单个 Alpha 辅助图，保留对未知、多重、尺寸不符、循环/错误方向 `auxl`、重叠 extent 和尾随数据的拒绝；传递同一缓冲区给 libheif 前再次校验规范布局并与预检比较。独立 libheif/libde265 回读报告 `has_alpha`，规范误差门槛为归一化最大误差不超过 4/255、MAE 不超过 0.5/255；第三方辅助图仍拒绝。
+- [x] 快速预览、精确导出、GPU 探针（`alpha` 会话）、CLI 报告和硬件集成回归已接入：`heic_alpha` 4 项覆盖 NVIDIA/Intel × 8/10 位、低主图质量下独立 Alpha 质量、裁剪/旋转/翻转、PNG/HEIC 重输入、快速/精确预览、元数据/ICC 策略、AVIF Alpha 拒绝、`flatten`、预算、确定取消和无覆盖输出。正式 CLI 四组合验收见 [results.json](../out/v30-heic-alpha-cli-verified/results.json)。
+- v29 灰度代理烟测：脚本 [gpu_alpha_probe.py](../scripts/gpu_alpha_probe.py)，完整报告 [results.json](../out/v29-alpha-probe-20261215/results.json)。NVIDIA/Intel × AVIF/HEIC × 8/10 位均成功（8/8）；RGB 代理回读灰度代理 MAE 0–0.081、最大误差 0–2、每种均 RGB neutral spread=0。每例编码 29–66 ms、解码 27–39 ms。**这只证明现有彩色 4:2:0 通道可搬运灰度 RGB 图，不证明合规 alpha auxiliary stream；因此尚未开始 BMFF 集成。**
+- 规范依据：AV1-AVIF v1.0 §4 明文要求辅助 AV1 图像 `mono_chrome=1` 和 alpha `auxC` URN；libheif v1.23.5 将 Alpha 构造成 monochrome 图、设置 NCLX full range、用新编码器实例编码并建立 auxiliary→primary 的 `auxl`。见 [AV1-AVIF §4](https://aomediacodec.github.io/av1-avif/v1.0.0.html#auxiliary-images)、[libavif writer](https://raw.githubusercontent.com/AOMediaCodec/libavif/main/src/write.c)、[libheif encoder](https://raw.githubusercontent.com/strukturag/libheif/v1.23.5/libheif/context.cc)。
+- 原设计依据（v28 时状态）：主图路径只给硬件编码器 RGB8；当时 `bmff.rs` 只封装单图 extent，`heif.rs` 明确拒绝辅助图，验证只检查解码 RGB。AVIF alpha 使用 auxiliary image 的 `auxC` + `auxl` 表达；HEIF alpha 的 aux 类型与 codec 要求需独立核实，不能只给当前主 item 增加 Alpha 标志。这些约束已在 v30 的 HEIC 实现与独立回读中落实。
 
 ## v27 · CFA 无损归档与自动解码（2026-12-15）
 

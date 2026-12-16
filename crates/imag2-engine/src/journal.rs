@@ -357,6 +357,18 @@ impl RecoverableBatch {
     pub fn backend_threads(&self) -> usize {
         self.header.request.scheduler.backend_threads
     }
+    /// Check report paths before executing or reconciling any recorded job.
+    pub fn validate_report_path(&self, path: &Path) -> Result<()> {
+        paths::validate_report_path(
+            path,
+            self.header
+                .request
+                .inputs
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(self.header.jobs.iter().map(|job| job.output.as_path())),
+        )
+    }
     fn restore(&self, registry: &BackendRegistry, cancel: &CancellationToken) -> Result<BatchPlan> {
         let start = Instant::now();
         let req = &self.header.request;

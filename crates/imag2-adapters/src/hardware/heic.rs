@@ -128,7 +128,7 @@ fn mp4_config(moov: &[u8], offset: u32, length: u32, size: (u32, u32)) -> Result
 // Return the complete IDR extent including its four-byte length prefix.
 // Discard only prefix/suffix SEI in the private MP4. In a HEIC source the
 // extent must be exactly one first slice, with layer/temporal/PPS IDs zero.
-fn find_idr(
+pub(super) fn find_idr(
     file: &mut (impl Read + Seek),
     start: u32,
     length: u32,
@@ -200,7 +200,7 @@ pub(super) fn check_payload(payload: &[u8]) -> Result<()> {
     check.finish()
 }
 
-fn transfer_idr(
+pub(super) fn transfer_idr(
     file: &mut (impl Read + Seek),
     (pos, len): (u32, u32),
     mut writer: impl Write,
@@ -338,6 +338,9 @@ pub(super) fn mux(
 }
 
 pub(super) fn inspect(path: &Path, limits: &SchedulerConfig) -> Result<Layout> {
+    if let Some(layout) = super::alpha::inspect(path, limits)? {
+        return Ok(layout);
+    }
     limits.validate()?;
     let mut file = File::open(path).map_err(crate::source_error)?;
     let total = file.metadata()?.len();
@@ -362,6 +365,9 @@ pub(super) fn parse<'a>(
     max_pixels: u64,
     file: &mut (impl Read + Seek),
 ) -> Result<Parsed<'a>> {
+    if super::alpha::tagged(bytes) {
+        return Err(unsupported());
+    }
     if super::bmff::tagged(bytes) {
         return strict(bytes, total, max_pixels, file);
     }
@@ -371,6 +377,9 @@ pub(super) fn parse<'a>(
             // The private writer's byte-exact profile did not match: try the
             // general ISO/IEC 23008-12 single-item layout instead.
             let item = heif::parse(bytes, total, max_pixels)?;
+            if item.layout.info.has_alpha {
+                return Err(unsupported());
+            }
             let start = u32::try_from(item.extent.0).map_err(|_| invalid())?;
             let length = u32::try_from(item.extent.1).map_err(|_| invalid())?;
             let idr = find_idr(file, start, length, true)?;

@@ -31,6 +31,9 @@ fn changed() -> Error {
 }
 
 pub(super) fn extract(format: ImageCodec, path: &Path, layout: &Layout) -> Result<Vec<u8>> {
+    if layout.info.has_alpha {
+        return Err(unsupported());
+    }
     let mut file = File::open(path).map_err(crate::source_error)?;
     let len = file.metadata()?.len();
     if len != layout.file_len {
@@ -178,7 +181,20 @@ fn av1(mut data: &[u8], (w, h): (u32, u32), depth: u8) -> Result<Item<'_>> {
     Ok((config.ok_or_else(unsupported)?, parts))
 }
 
-fn annex_b(mut data: &[u8], size: (u32, u32), depth: u8) -> Result<Item<'_>> {
+fn annex_b(data: &[u8], size: (u32, u32), depth: u8) -> Result<Item<'_>> {
+    annex_b_range(data, size, depth, false)
+}
+
+pub(super) fn annex_b_alpha(data: &[u8], size: (u32, u32), depth: u8) -> Result<Item<'_>> {
+    annex_b_range(data, size, depth, true)
+}
+
+fn annex_b_range(
+    mut data: &[u8],
+    size: (u32, u32),
+    depth: u8,
+    full_range: bool,
+) -> Result<Item<'_>> {
     let mut sets = [&[][..]; 3];
     let mut count = 0;
     let mut idr = None;
@@ -222,7 +238,11 @@ fn annex_b(mut data: &[u8], size: (u32, u32), depth: u8) -> Result<Item<'_>> {
         return Err(unsupported());
     }
     let idr = idr.ok_or_else(unsupported)?;
-    let config = hevc::config(sets, size, depth)?;
+    let config = if full_range {
+        hevc::config_alpha(sets, size, depth)?
+    } else {
+        hevc::config(sets, size, depth)?
+    };
     heic::check_payload(&idr[2..])?;
     Ok((config, vec![idr]))
 }

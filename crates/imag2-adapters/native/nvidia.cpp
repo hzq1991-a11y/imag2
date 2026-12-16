@@ -93,6 +93,8 @@ struct Frame {
     Byte* output;
     size_t capacity;
     int quantization = Standard;
+    bool monochrome = false;
+    bool full_range = false;
 
     size_t row() const { return width * (depth == 10 ? 2u : 1u); }
     size_t uv_row() const { return ((width + 1) & ~1) * (depth == 10 ? 2u : 1u); }
@@ -102,6 +104,7 @@ struct Frame {
 void configure(NV_ENC_CONFIG& config, const Frame& frame, int quality) {
     config.gopLength = 1;
     config.frameIntervalP = 1;
+    if (frame.monochrome) config.monoChromeEncoding = 1;
     const unsigned loss = 100 - quality;
     const unsigned qp = frame.hevc ? 1 + (loss * 50 + 49) / 99 : 1 + 2 * loss;
     // Presets can enable lookahead and multipass. A single image needs neither.
@@ -129,7 +132,7 @@ void configure(NV_ENC_CONFIG& config, const Frame& frame, int quality) {
         auto& vui = h.hevcVUIParameters;
         vui.videoSignalTypePresentFlag = 1;
         vui.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
-        vui.videoFullRangeFlag = 0;
+        vui.videoFullRangeFlag = (frame.monochrome || frame.full_range) ? 1 : 0;
         vui.colourDescriptionPresentFlag = 1;
         vui.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
         vui.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
@@ -145,7 +148,7 @@ void configure(NV_ENC_CONFIG& config, const Frame& frame, int quality) {
         a.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
         a.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SRGB;
         a.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT709;
-        a.colorRange = 0;
+        a.colorRange = frame.monochrome ? 1 : 0;
     }
 }
 
@@ -599,6 +602,183 @@ size_t process(bool encode, const Frame& frame, int quality, int speed, const Tr
 // Concurrent calls remain valid and can refill the slot. Does not load CUDA.
 extern "C" void imag2_nv_release_idle() noexcept {
     release_idle();
+}
+
+// Diagnostic only: acceptance of monoChromeEncoding does not prove that the
+// emitted sequence is monochrome. No input picture or bitstream is produced.
+extern "C" int imag2_nv_alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
+    int query_status = -1, mono_cap = -1, preset_status = -1, init_status = -1;
+    int status = 0, close_status = -1, pop_status = -1, failed = 0;
+    const char* stage = "input";
+    const char* result = "rejected";
+    const char* next = "none";
+    if (report && capacity) report[0] = 0;
+    // These are diagnostic outcomes. Other errors indicate that the probe
+    // infrastructure failed, rather than establishing a feature limitation.
+    auto diagnostic_status = [](int value) {
+        return value == NV_ENC_SUCCESS || value == NV_ENC_ERR_UNSUPPORTED_PARAM ||
+               value == NV_ENC_ERR_INVALID_PARAM || value == NV_ENC_ERR_UNSUPPORTED_DEVICE ||
+               value == NV_ENC_ERR_NO_ENCODE_DEVICE || value == NV_ENC_ERR_UNIMPLEMENTED;
+    };
+    try {
+        [&] {
+            require(report && capacity && (hevc == 0 || hevc == 1) &&
+                    (depth == 8 || depth == 10), "invalid alpha probe request");
+            stage = "cuda";
+            static auto cuda = system_dll("nvcuda.dll");
+            auto push = symbol<tcuCtxPushCurrent_v2>(cuda, "cuCtxPushCurrent_v2");
+            auto pop = symbol<tcuCtxPopCurrent_v2>(cuda, "cuCtxPopCurrent_v2");
+            PrimaryContext context(cuda);
+            status = push(context.handle);
+            check(status, "cuCtxPushCurrent alpha probe");
+            Finally restore{[&] {
+                CUcontext popped = nullptr;
+                pop_status = pop(&popped);
+                if (pop_status == 0 && popped != context.handle) pop_status = -2;
+            }};
+
+            stage = "api";
+            static auto dll = system_dll("nvEncodeAPI64.dll");
+            auto version = symbol<decltype(NvEncodeAPIGetMaxSupportedVersion)>(dll, "NvEncodeAPIGetMaxSupportedVersion");
+            uint32_t supported = 0;
+            status = version(&supported);
+            check(status, "NvEncodeAPIGetMaxSupportedVersion alpha probe");
+            require(supported >= ((NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION),
+                    "NVENC API version too old for alpha probe");
+            NV_ENCODE_API_FUNCTION_LIST api{};
+            api.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+            auto create = symbol<decltype(NvEncodeAPICreateInstance)>(dll, "NvEncodeAPICreateInstance");
+            status = create(&api);
+            check(status, "NvEncodeAPICreateInstance alpha probe");
+            require(api.nvEncOpenEncodeSessionEx && api.nvEncDestroyEncoder &&
+                    api.nvEncGetEncodeCaps && api.nvEncGetEncodePresetConfigEx &&
+                    api.nvEncInitializeEncoder, "missing alpha probe API");
+            NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
+            open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+            open.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+            open.device = context.handle;
+            open.apiVersion = NVENCAPI_VERSION;
+            void* encoder = nullptr;
+            stage = "open";
+            status = api.nvEncOpenEncodeSessionEx(&open, &encoder);
+            require(diagnostic_status(status), "alpha probe session failure");
+            if (status != NV_ENC_SUCCESS) return;
+            Finally close{[&] { close_status = api.nvEncDestroyEncoder(encoder); }};
+
+            const auto codec = hevc ? NV_ENC_CODEC_HEVC_GUID : NV_ENC_CODEC_AV1_GUID;
+            NV_ENC_CAPS_PARAM caps{};
+            caps.version = NV_ENC_CAPS_PARAM_VER;
+            caps.capsToQuery = NV_ENC_CAPS_SUPPORT_MONOCHROME;
+            stage = "query";
+            status = query_status = api.nvEncGetEncodeCaps(encoder, codec, &caps, &mono_cap);
+            if (query_status != NV_ENC_SUCCESS) mono_cap = -1;
+            require(diagnostic_status(status), "alpha probe capability failure");
+            // Attempt initialization even when the queried capability is zero.
+            NV_ENC_INITIALIZE_PARAMS init{};
+            init.version = NV_ENC_INITIALIZE_PARAMS_VER;
+            init.encodeGUID = codec;
+            init.presetGUID = NV_ENC_PRESET_P4_GUID;
+            init.tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY;
+            init.encodeWidth = init.darWidth = 512;
+            init.encodeHeight = init.darHeight = 320;
+            init.frameRateNum = init.frameRateDen = 1;
+            init.enablePTD = 1;
+            NV_ENC_PRESET_CONFIG preset{};
+            preset.version = NV_ENC_PRESET_CONFIG_VER;
+            preset.presetCfg.version = NV_ENC_CONFIG_VER;
+            stage = "preset";
+            status = preset_status = api.nvEncGetEncodePresetConfigEx(
+                encoder, codec, init.presetGUID, init.tuningInfo, &preset);
+            require(diagnostic_status(status), "alpha probe preset failure");
+            if (status != NV_ENC_SUCCESS) return;
+            Frame frame{hevc != 0, 512, 320, depth, nullptr, 0, nullptr, 0};
+            configure(preset.presetCfg, frame, 90);
+            preset.presetCfg.monoChromeEncoding = 1;
+            // Alpha uses the entire code range; only this diagnostic overrides
+            // the ordinary image configuration. Keep its documented 4:2:0 input.
+            if (hevc) preset.presetCfg.encodeCodecConfig.hevcConfig.hevcVUIParameters.videoFullRangeFlag = 1;
+            else preset.presetCfg.encodeCodecConfig.av1Config.colorRange = 1;
+            init.encodeConfig = &preset.presetCfg;
+            stage = "init";
+            status = init_status = api.nvEncInitializeEncoder(encoder, &init);
+            require(diagnostic_status(status), "alpha probe initialize failure");
+            if (status == NV_ENC_SUCCESS) {
+                result = "needs_bitstream_check";
+                next = "encode_parse_decode";
+            }
+        }();
+        if (close_status > 0 || (pop_status != -1 && pop_status != 0)) {
+            stage = close_status > 0 ? "close" : "pop";
+            status = close_status > 0 ? close_status : pop_status;
+            throw std::runtime_error("alpha probe cleanup failure");
+        }
+    } catch (...) {
+        failed = 1;
+        result = "infrastructure_error";
+        next = "none";
+    }
+    // A bounded, ASCII-only schema also reports exceptions without allocating
+    // or escaping driver messages across the C ABI. -1 means not attempted.
+    char json[768];
+    const int size = std::snprintf(json, sizeof(json),
+        "{\"codec\":\"%s\",\"depth\":%d,\"width\":512,\"height\":320,"
+        "\"requestedMono\":1,\"fullRange\":1,\"queryStatus\":%d,\"monoCap\":%d,"
+        "\"presetStatus\":%d,\"initStatus\":%d,\"closeStatus\":%d,\"popStatus\":%d,"
+        "\"stage\":\"%s\",\"status\":%d,\"result\":\"%s\",\"next\":\"%s\"}",
+        hevc == 1 ? "hevc" : hevc == 0 ? "av1" : "invalid", depth,
+        query_status, mono_cap, preset_status, init_status, close_status, pop_status,
+        stage, status, result, next);
+    if (!report || size < 0 || size_t(size) >= sizeof(json) || capacity <= size_t(size)) {
+        constexpr char short_report[] = "{\"error\":\"report_buffer_too_small\"}";
+        if (report && capacity >= sizeof(short_report)) std::memcpy(report, short_report, sizeof(short_report));
+        else if (report && capacity >= 3) std::memcpy(report, "{}", 3);
+        return 1;
+    }
+    std::memcpy(report, json, size_t(size) + 1);
+    return failed;
+}
+
+// Raw diagnostic stream for independent sequence-header and decoder checks.
+// Rust supplies alpha directly as Y with neutral UV: NV12 or MSB-aligned P010.
+extern "C" int imag2_nv_alpha_encode(int hevc, int depth, const unsigned char* input, size_t len,
+                                    unsigned char* output, size_t capacity, size_t* written,
+                                    char* error, size_t error_cap) noexcept {
+    if (error && error_cap) error[0] = 0;
+    if (written) *written = 0;
+    try {
+        require(written && (hevc == 0 || hevc == 1) && (depth == 8 || depth == 10),
+                "invalid NVIDIA alpha encode request");
+        Frame frame{hevc != 0, 512, 320, depth, input, len, output, capacity, Standard, true};
+        *written = process(true, frame, 90, 4);
+        return 0;
+    } catch (const std::exception& ex) {
+        if (error && error_cap) std::snprintf(error, error_cap, "%s", ex.what());
+    } catch (...) {
+        if (error && error_cap) std::snprintf(error, error_cap, "unexpected NVIDIA alpha encode error");
+    }
+    return 1;
+}
+
+// Production HEVC auxiliary alpha: full-range Y and neutral UV, still 4:2:0.
+// Quality and quantization are independent of the primary image.
+extern "C" int imag2_nv_hevc_alpha(int width, int height, int depth, int speed,
+                                   const unsigned char* input, size_t len,
+                                   unsigned char* output, size_t capacity, size_t* written,
+                                   char* error, size_t error_cap) noexcept {
+    if (error && error_cap) error[0] = 0;
+    if (written) *written = 0;
+    try {
+        require(written && len <= UINT32_MAX && capacity <= UINT32_MAX,
+                "invalid NVIDIA HEVC alpha buffers");
+        Frame frame{true, width, height, depth, input, len, output, capacity, Standard, false, true};
+        *written = process(true, frame, 100, speed);
+        return 0;
+    } catch (const std::exception& ex) {
+        if (error && error_cap) std::snprintf(error, error_cap, "%s", ex.what());
+    } catch (...) {
+        if (error && error_cap) std::snprintf(error, error_cap, "unexpected NVIDIA HEVC alpha error");
+    }
+    return 1;
 }
 
 extern "C" int imag2_nv_transcode(const Transcode* t, const Byte* input, size_t input_len,

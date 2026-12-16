@@ -123,6 +123,7 @@ impl WorkflowFileStore {
     /// two hashes keep a document changed during loading from acquiring a token
     /// for content other than the workflow returned to the caller.
     pub fn open(&self, path: &Path) -> Result<WorkflowFile> {
+        self.check_document_path(path)?;
         regular_workflow_file(path)?;
         let path = path.canonicalize()?;
         let revision = file_revision(&path)?;
@@ -159,6 +160,7 @@ impl WorkflowFileStore {
         workflow: &Workflow,
         expected_revision: Option<&str>,
     ) -> Result<WorkflowFile> {
+        self.check_document_path(path)?;
         imag2_engine::compile_workflow(workflow)?;
         let mut bytes = serde_json::to_vec_pretty(workflow)?;
         bytes.push(b'\n');
@@ -221,6 +223,16 @@ impl WorkflowFileStore {
         })
     }
 
+    fn check_document_path(&self, path: &Path) -> Result<()> {
+        if document_path_key(path)? == document_path_key(&self.recent_path)? {
+            return Err(Error::coded(
+                ErrorKind::SourceProtected,
+                "the recent-workflows bookkeeping path cannot be used as a workflow document",
+            ));
+        }
+        Ok(())
+    }
+
     fn update_recent(&self, path: &Path) -> Option<String> {
         let (recent, read_diagnostic) = self.recent_with_diagnostic();
         let write_diagnostic = self
@@ -234,9 +246,16 @@ impl WorkflowFileStore {
     }
 
     fn record_recent(&self, path: &Path, mut recent: Vec<PathBuf>) -> Result<()> {
-        // An injected recent path must never overwrite the workflow itself.
-        if self.recent_path.canonicalize().ok().as_deref() == Some(path) {
-            return Ok(());
+        self.check_document_path(path)?;
+        // Older versions allowed saving a document at this reserved path. Do
+        // not treat such a valid document as a corrupt recent list and replace
+        // it when another workflow is opened. Ordinary damaged lists remain
+        // recoverable through the existing diagnostic-and-rewrite behavior.
+        if load_workflow(&self.recent_path).is_ok() {
+            return Err(Error::coded(
+                ErrorKind::SourceProtected,
+                "recent-workflows path contains a valid workflow; move the document before updating recents",
+            ));
         }
         recent.retain(|other| other != path);
         recent.insert(0, path.to_path_buf());
@@ -252,6 +271,43 @@ impl WorkflowFileStore {
             .map_err(|error| Error::Io(error.error))?;
         Ok(())
     }
+}
+
+// Resolve existing aliases without creating a missing destination or directory.
+// Windows comparison also folds the spelling of a not-yet-created filename.
+fn document_path_key(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut cursor = absolute.as_path();
+    let mut missing = Vec::new();
+    let mut resolved = loop {
+        match cursor.canonicalize() {
+            Ok(path) => break path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let name = cursor.file_name().ok_or_else(|| {
+                    Error::Invalid("workflow path has no resolvable ancestor".into())
+                })?;
+                missing.push(name.to_owned());
+                cursor = cursor.parent().ok_or_else(|| {
+                    Error::Invalid("workflow path has no resolvable ancestor".into())
+                })?;
+            }
+            // An inaccessible bookkeeping parent must remain a recent-list
+            // diagnostic, not prevent opening or saving an unrelated document.
+            Err(_) => {
+                #[cfg(windows)]
+                return Ok(PathBuf::from(absolute.to_string_lossy().to_lowercase()));
+                #[cfg(not(windows))]
+                return Ok(absolute);
+            }
+        }
+    };
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    #[cfg(windows)]
+    return Ok(PathBuf::from(resolved.to_string_lossy().to_lowercase()));
+    #[cfg(not(windows))]
+    Ok(resolved)
 }
 
 fn parent_directory(path: &Path) -> &Path {

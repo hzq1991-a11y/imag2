@@ -67,6 +67,15 @@ impl ProcessingBackend for Counted {
         }
         RasterBackend.execute(job, output, limits, cancel)
     }
+    fn preview_pixels(
+        &self,
+        job: &ImageJob,
+        maximum_edge: u32,
+        limits: &SchedulerConfig,
+        cancel: &CancellationToken,
+    ) -> Result<PreviewPixels> {
+        RasterBackend.preview_pixels(job, maximum_edge, limits, cancel)
+    }
 }
 fn setup(dir: &Path, capacity: u64) -> (PreviewService, Arc<Counted>, PreviewRequest) {
     let backend = Arc::new(Counted::new());
@@ -137,6 +146,43 @@ fn render(service: &PreviewService, request: &PreviewRequest) -> PreviewImage {
     service
         .render(request, &CancellationToken::default())
         .unwrap()
+}
+
+#[test]
+fn raster_preserve_icc_preview_accepts_untagged_pixels_and_rejects_unconverted_profiles() {
+    use image::ImageEncoder;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (service, _, mut request) = setup(dir.path(), 1 << 20);
+    export_mut(&mut request.workflow).color = ColorPolicy::PreserveIcc;
+    let expected = image::open(&request.source).unwrap().into_rgba8();
+    let quick = service
+        .render_interactive(&request, &CancellationToken::default())
+        .unwrap();
+    let exact = render(&service, &request);
+    assert_eq!(quick.rgba.as_ref(), expected.as_raw());
+    assert_eq!(quick.rgba, exact.rgba);
+
+    let mut encoder = image::codecs::png::PngEncoder::new(File::create(&request.source).unwrap());
+    encoder
+        .set_icc_profile(
+            include_bytes!("../../../imag2-adapters/tests/fixtures/icc/DisplayP3.icc").to_vec(),
+        )
+        .unwrap();
+    encoder
+        .write_image(
+            expected.as_raw(),
+            expected.width(),
+            expected.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+    service.refresh_interactive();
+    let error = service
+        .render_interactive(&request, &CancellationToken::default())
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::UnsupportedPolicy);
+    assert!(error.to_string().contains("explicit display conversion"));
 }
 
 #[test]

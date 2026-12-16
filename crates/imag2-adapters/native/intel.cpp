@@ -481,8 +481,9 @@ void activity_map(QuantMap& q, const Transcode& t, const mfxU8* raw, mfxFrameSur
 
 size_t compress_image(Session& s, mfxVideoParam p, const Transcode& t, const mfxU8* input,
                       mfxBitstream& bs, mfxFrameSurface1* decoded = nullptr,
-                      mfxFrameSurface1* prepared = nullptr) {
+                      mfxFrameSurface1* prepared = nullptr, bool full_range = false) {
     const bool hevc = p.mfx.CodecId == MFX_CODEC_HEVC;
+    if (full_range && !hevc) throw Failure{"full-range alpha requires HEVC"};
     // A prepared surface already holds the final image (VPP output); otherwise a
     // full-frame decoded surface is used as is and any crop is copied.
     const bool direct = prepared || (decoded && t.out_w == t.width && t.out_h == t.height);
@@ -510,6 +511,7 @@ size_t compress_image(Session& s, mfxVideoParam p, const Transcode& t, const mfx
     signal.ColourDescriptionPresent = 1;
     signal.ColourPrimaries = signal.MatrixCoefficients = 1;
     signal.TransferCharacteristics = 13;
+    signal.VideoFullRange = full_range ? 1 : 0;
     mfxExtAV1BitstreamParam obu{};
     obu.Header = {MFX_EXTBUFF_AV1_BITSTREAM_PARAM, sizeof(obu)};
     obu.WriteIVFHeaders = MFX_CODINGOPTION_OFF;
@@ -539,6 +541,25 @@ size_t compress_image(Session& s, mfxVideoParam p, const Transcode& t, const mfx
         effective.ExtParam = &readback;
     }
     check(s.api.MFXVideoENCODE_GetVideoParam(s.handle, &effective), "MFXVideoENCODE_GetVideoParam");
+    if (full_range) {
+        // Do not accept initialization alone: some drivers silently normalize
+        // unsupported signal metadata. Read into a fresh zeroed extension.
+        mfxExtVideoSignalInfo actual_signal{};
+        actual_signal.Header = {MFX_EXTBUFF_VIDEO_SIGNAL_INFO, sizeof(actual_signal)};
+        mfxExtBuffer* signal_ext[] = {&actual_signal.Header};
+        mfxVideoParam signal_params{};
+        signal_params.NumExtParam = 1;
+        signal_params.ExtParam = signal_ext;
+        check(s.api.MFXVideoENCODE_GetVideoParam(s.handle, &signal_params),
+              "MFXVideoENCODE_GetVideoParam HEVC alpha full range");
+        if (signal_params.NumExtParam != 1 || actual_signal.VideoFullRange != 1 ||
+            actual_signal.VideoFormat != signal.VideoFormat ||
+            actual_signal.ColourDescriptionPresent != signal.ColourDescriptionPresent ||
+            actual_signal.ColourPrimaries != signal.ColourPrimaries ||
+            actual_signal.TransferCharacteristics != signal.TransferCharacteristics ||
+            actual_signal.MatrixCoefficients != signal.MatrixCoefficients)
+            throw Failure{"driver did not preserve HEVC alpha full-range video signal"};
+    }
     if (readback && hevc) {
         const auto& want = s.quant->roi;
         if (actual.roi.NumROI != want.NumROI || actual.roi.ROIMode != want.ROIMode)
@@ -636,7 +657,8 @@ mfxVideoParam params(int hevc, int width, int height, int depth, int alignment) 
 enum class Mode { Decode, Encode, Transcode };
 
 int run(Mode mode, const Transcode* request, const unsigned char* input, size_t input_len,
-        unsigned char* output, size_t capacity, size_t* written, char* error, size_t error_cap) noexcept {
+        unsigned char* output, size_t capacity, size_t* written, char* error, size_t error_cap,
+        bool full_range = false) noexcept {
     if (written) *written = 0;
     if (error && error_cap) error[0] = 0;
     try {
@@ -645,6 +667,9 @@ int run(Mode mode, const Transcode* request, const unsigned char* input, size_t 
         if (t.quantization != Standard && (mode == Mode::Decode || (t.quantization != Iq && t.quantization != IqPlus)
             || t.out_w < 256 || t.out_h < 256)) throw Failure{"invalid VPL quantization"};
         const int width = t.width, height = t.height;
+        if (full_range && (mode != Mode::Encode || t.src_hevc != 1 || t.dst_hevc != 1 ||
+                           width < 256 || height < 256 || t.quality != 100 || t.quantization != Standard))
+            throw Failure{"invalid HEVC alpha encoding parameters"};
         if ((t.src_hevc != 0 && t.src_hevc != 1) || (t.dst_hevc != 0 && t.dst_hevc != 1) ||
             !input || !output || !written || !input_len || !capacity || input_len > UINT32_MAX ||
             capacity > UINT32_MAX || width < 1 || height < 1 || width > 8192 || height > 8192 ||
@@ -675,7 +700,7 @@ int run(Mode mode, const Transcode* request, const unsigned char* input, size_t 
         }
         size_t length;
         if (mode == Mode::Encode) {
-            length = compress_image(*session, p, t, input, encoded);
+            length = compress_image(*session, p, t, input, encoded, nullptr, nullptr, full_range);
         } else {
             bytes.assign(input, input + input_len);
             bs.Data = bytes.data();
@@ -980,6 +1005,152 @@ void probe_geometry(Session& s, int depth, int angle, int mirror, std::string& t
     s.api.MFXVideoVPP_Close(s.handle);
 }
 
+// Initialization capability only: no bitstream is produced and no cached
+// production session is borrowed. This SDK does not declare a Y800 FourCC;
+// monochrome requests therefore retain the NV12/P010 backing format.
+struct AlphaProbeCase {
+    mfxVideoParam requested{}, queried{}, initialized{}, effective{};
+    int query = 0, init = 0, get = 0, close = 0;
+    bool queried_ok = false, initialized_ok = false, got = false, closed = false;
+};
+
+bool alpha_probe_failure(int status) {
+    // Unsupported combinations are measurements, not infrastructure failures.
+    return status < 0 && status != MFX_ERR_UNSUPPORTED &&
+           status != MFX_ERR_INVALID_VIDEO_PARAM &&
+           status != MFX_ERR_INCOMPATIBLE_VIDEO_PARAM &&
+           status != MFX_ERR_NOT_IMPLEMENTED;
+}
+
+bool alpha_probe_same_format(const mfxVideoParam& a, const mfxVideoParam& b) {
+    const auto& x = a.mfx.FrameInfo;
+    const auto& y = b.mfx.FrameInfo;
+    return a.mfx.CodecId == b.mfx.CodecId && a.mfx.CodecProfile == b.mfx.CodecProfile &&
+           a.IOPattern == b.IOPattern && x.ChromaFormat == y.ChromaFormat && x.FourCC == y.FourCC &&
+           x.BitDepthLuma == y.BitDepthLuma && x.BitDepthChroma == y.BitDepthChroma &&
+           x.Shift == y.Shift && x.Width == y.Width && x.Height == y.Height &&
+           x.CropX == y.CropX && x.CropY == y.CropY && x.CropW == y.CropW && x.CropH == y.CropH;
+}
+
+void alpha_probe_case(const Api& api, decltype(&::MFXVideoENCODE_Query) query,
+                      int hevc, int depth, bool mono, AlphaProbeCase& result) {
+    auto& p = result.requested;
+    p = params(hevc, 512, 320, depth, 64);
+    p.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
+    p.mfx.FrameInfo.ChromaFormat = mfxU16(mono ? MFX_CHROMAFORMAT_MONOCHROME : MFX_CHROMAFORMAT_YUV420);
+    p.mfx.CodecProfile = mfxU16(hevc ? (depth == 10 ? MFX_PROFILE_HEVC_MAIN10 : MFX_PROFILE_HEVC_MAIN)
+                                    : MFX_PROFILE_AV1_MAIN);
+    p.mfx.TargetUsage = 4;
+    p.mfx.GopPicSize = p.mfx.GopRefDist = 1;
+    p.mfx.RateControlMethod = MFX_RATECONTROL_CQP;
+    p.mfx.QPI = p.mfx.QPP = p.mfx.QPB = 26;
+    Session session(api);
+    session.open();
+    auto input = p;
+    result.queried = p;
+    result.query = query(session.handle, &input, &result.queried);
+    result.queried_ok = true;
+    if (alpha_probe_failure(result.query)) throw Failure{"alpha Query", result.query};
+
+    // Test the requested format even if Query rejected or corrected it. Feeding
+    // Query's output to Init could silently test 4:2:0 instead of monochrome.
+    result.initialized = p;
+    result.init = api.MFXVideoENCODE_Init(session.handle, &result.initialized);
+    result.initialized_ok = true;
+    session.encoding = result.init >= 0;
+    if (alpha_probe_failure(result.init)) throw Failure{"alpha Init", result.init};
+    if (!session.encoding) return;
+    result.get = api.MFXVideoENCODE_GetVideoParam(session.handle, &result.effective);
+    result.got = true;
+    result.close = api.MFXVideoENCODE_Close(session.handle);
+    result.closed = true;
+    session.encoding = false;
+    if (result.get < 0) throw Failure{"alpha GetVideoParam", result.get};
+    if (result.close < 0) throw Failure{"alpha Close", result.close};
+}
+
+int alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
+    if (report && capacity) report[0] = 0;
+    AlphaProbeCase cases[2]{};
+    const char* error = nullptr;
+    int code = 0;
+    try {
+        if (!report || !capacity || (hevc != 0 && hevc != 1) || (depth != 8 && depth != 10))
+            throw Failure{"invalid_arguments"};
+        const Api api;
+        // A missing diagnostic symbol must not affect ordinary encoder loading.
+        const auto query = api.resolve<decltype(&::MFXVideoENCODE_Query)>("MFXVideoENCODE_Query");
+        alpha_probe_case(api, query, hevc, depth, true, cases[0]);
+        alpha_probe_case(api, query, hevc, depth, false, cases[1]);
+    } catch (const Failure& e) {
+        error = e.stage;
+        code = e.code;
+    } catch (...) {
+        error = "internal_error";
+    }
+
+    // Fixed-size ASCII JSON; null denotes a call not reached. All strings are
+    // compile-time literals, including Failure stages; no driver text is copied.
+    char text[4096]{};
+    size_t used = 0;
+    bool overflow = false;
+    auto append = [&](const char* format, auto... args) {
+        if (overflow) return;
+        const int n = std::snprintf(text + used, sizeof(text) - used, format, args...);
+        if (n < 0 || size_t(n) >= sizeof(text) - used) overflow = true;
+        else used += size_t(n);
+    };
+    auto status = [&](const char* key, bool called, int value) {
+        if (called) append("\"%s\":%d", key, value);
+        else append("\"%s\":null", key);
+    };
+    auto format = [&](const char* key, const mfxVideoParam& p, bool valid) {
+        if (!valid) { append(",\"%s\":null", key); return; }
+        const auto& f = p.mfx.FrameInfo;
+        append(",\"%s\":{\"chroma\":%u,\"fourcc\":%u,\"luma_bits\":%u,\"chroma_bits\":%u,"
+               "\"shift\":%u,\"profile\":%u,\"width\":%u,\"height\":%u}", key,
+               unsigned(f.ChromaFormat), unsigned(f.FourCC), unsigned(f.BitDepthLuma),
+               unsigned(f.BitDepthChroma), unsigned(f.Shift), unsigned(p.mfx.CodecProfile),
+               unsigned(f.Width), unsigned(f.Height));
+    };
+    append("{\"codec\":\"%s\",\"depth\":%d,\"width\":512,\"height\":320,\"y800_declared\":false,"
+           "\"scope\":\"query_init_only\",\"error\":", hevc ? "hevc" : "av1", depth);
+    if (error) append("\"%s\"", error);
+    else append("null");
+    append(",\"code\":%d,\"cases\":[", code);
+    for (int i = 0; i < 2; ++i) {
+        const auto& r = cases[i];
+        append("%s{\"name\":\"%s\",", i ? "," : "", i ? "yuv420" : "monochrome");
+        status("query", r.queried_ok, r.query);
+        append(","); status("init", r.initialized_ok, r.init);
+        append(","); status("get", r.got, r.get);
+        append(","); status("close", r.closed, r.close);
+        format("requested", r.requested, r.requested.mfx.CodecId != 0);
+        format("query_effective", r.queried, r.queried_ok);
+        format("init_effective", r.initialized, r.initialized_ok);
+        format("effective", r.effective, r.got && r.get >= 0);
+        const bool query_same = r.queried_ok && alpha_probe_same_format(r.requested, r.queried);
+        const bool init_same = r.initialized_ok && alpha_probe_same_format(r.requested, r.initialized);
+        const bool effective_same = r.got && r.get >= 0 && alpha_probe_same_format(r.requested, r.effective);
+        const bool exact = query_same && init_same && effective_same && r.closed &&
+                           r.query == 0 && r.init == 0 && r.get == 0 && r.close == 0;
+        append(",\"query_format_preserved\":%s,\"init_format_preserved\":%s,"
+               "\"effective_format_preserved\":%s,\"warning_free_exact_init\":%s}",
+               query_same ? "true" : "false", init_same ? "true" : "false",
+               effective_same ? "true" : "false", exact ? "true" : "false");
+    }
+    append("]}");
+    if (!report || !capacity) return 1;
+    if (overflow || used >= capacity) {
+        constexpr char short_report[] = "{\"error\":\"report_capacity\"}";
+        if (capacity >= sizeof(short_report)) std::memcpy(report, short_report, sizeof(short_report));
+        else if (capacity >= 3) std::memcpy(report, "{}", 3);
+        return 1;
+    }
+    std::memcpy(report, text, used + 1);
+    return error ? 1 : 0;
+}
+
 int probe(char* report, size_t capacity) noexcept {
     std::string text;
     try {
@@ -1023,8 +1194,23 @@ extern "C" int imag2_vpl_transcode(const Transcode* t, const unsigned char* inpu
     return run(Mode::Transcode, t, input, input_len, output, capacity, written, error, error_cap);
 }
 
+// Production HEVC auxiliary alpha retains NV12/P010 and never requests monochrome.
+extern "C" int imag2_vpl_hevc_alpha(int width, int height, int depth, int speed,
+                                    const unsigned char* input, size_t len,
+                                    unsigned char* output, size_t capacity, size_t* written,
+                                    char* error, size_t error_cap) noexcept {
+    const Transcode t{1, 1, width, height, depth, 100, speed, width, height, 0, 0, 1, 0, 0, 1, Standard};
+    return run(Mode::Encode, &t, input, len, output, capacity, written, error, error_cap, true);
+}
+
 // Diagnostic entry point for the ignored VPP capability test. Fills a
 // human-readable report and never fails the process.
 extern "C" int imag2_vpl_probe(char* report, size_t capacity) noexcept {
     return probe(report, capacity);
+}
+
+// Returns 0 for measured capability (including unsupported), 1 for an
+// infrastructure/argument/report failure. A 4096-byte report buffer suffices.
+extern "C" int imag2_vpl_alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
+    return alpha_probe(hevc, depth, report, capacity);
 }

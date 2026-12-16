@@ -1094,6 +1094,8 @@ fn source_mutation_during_execute_rejects_commit() {
 
 #[test]
 fn success_records_backend_hash_verification_and_serializable_events() {
+    use sha2::{Digest, Sha256};
+
     let root = TempDir::new().unwrap();
     let (_, registry) = registry();
     let request = request(root.path(), 1);
@@ -1107,6 +1109,13 @@ fn success_records_backend_hash_verification_and_serializable_events() {
     assert_eq!(report.jobs[0].backend.as_deref(), Some("fake"));
     assert_eq!(report.jobs[0].backend_version.as_deref(), Some("fake-1"));
     assert_eq!(report.jobs[0].hash.as_ref().unwrap().len(), 64);
+    assert_eq!(
+        report.jobs[0].hash.as_ref().unwrap(),
+        &format!(
+            "{:x}",
+            Sha256::digest(fs::read(&report.jobs[0].output).unwrap())
+        )
+    );
     assert_eq!(
         report.jobs[0].verification.as_ref().unwrap().method,
         "fake independent decode"
@@ -1170,6 +1179,49 @@ fn adapter_success_requires_nonempty_file_and_verification_method() {
             report.jobs[0].error.as_ref().unwrap().code,
             ErrorKind::VerificationFailed
         );
+        assert_empty(&request.output_dir);
+    }
+}
+
+#[test]
+fn same_length_temporary_replacement_is_rejected_before_commit() {
+    for recoverable in [false, true] {
+        let root = TempDir::new().unwrap();
+        let request = request(root.path(), 1);
+        let original = root.path().join("original-temporary-file");
+        let moved = original.clone();
+        let mut backend = FakeBackend::new(1024);
+        backend.action = Arc::new(move |_, output, _| {
+            // Both handles remain readable and have equal lengths. Replacing
+            // the path synchronously avoids any timing dependency in the test.
+            fs::write(output, b"AAAA")?;
+            fs::rename(output, &moved)?;
+            fs::write(output, b"BBBB")?;
+            Ok(verified())
+        });
+        let backend = Arc::new(backend);
+        let registry = backend.registry();
+        let report = if recoverable {
+            RecoverableBatch::create(&root.path().join("batch.jsonl"), &request, false, &registry)
+                .unwrap()
+                .execute(&registry, &CancellationToken::default(), |_| {})
+                .unwrap()
+        } else {
+            run_batch(
+                plan_batch(&request, &registry).unwrap(),
+                &registry,
+                &CancellationToken::default(),
+                |_| {},
+            )
+        };
+        assert_eq!(fs::read(&original).unwrap(), b"AAAA");
+        assert_eq!(report.summary.failed, 1, "recoverable={recoverable}");
+        assert_eq!(
+            report.jobs[0].error.as_ref().unwrap().code,
+            ErrorKind::VerificationFailed
+        );
+        assert!(report.jobs[0].hash.is_none());
+        assert!(!report.jobs[0].output.exists());
         assert_empty(&request.output_dir);
     }
 }

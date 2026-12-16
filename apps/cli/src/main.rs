@@ -187,16 +187,28 @@ fn execute(
     let result = batch(&cancel, |event| {
         eprintln!("{}", serde_json::to_string(&event).unwrap_or_default())
     })?;
-    if let Some(path) = report {
-        save_json_new(&path, &result)?;
-        eprintln!("Report: {}", path.display());
-    }
-    print_json(&result)?;
+    publish_result(&result, report.as_deref(), &mut std::io::stdout().lock())?;
     Ok(if cancel.is_cancelled() || result.summary.cancelled > 0 {
         130
     } else {
         i32::from(result.summary.failed > 0)
     })
+}
+
+fn publish_result(
+    result: &BatchReport,
+    report: Option<&std::path::Path>,
+    stdout: &mut impl std::io::Write,
+) -> Result<()> {
+    // A late report write error must not hide already committed job results.
+    serde_json::to_writer_pretty(&mut *stdout, result)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()?;
+    if let Some(path) = report {
+        save_json_new(path, result)?;
+        eprintln!("Report: {}", path.display());
+    }
+    Ok(())
 }
 fn run(cli: Cli) -> Result<i32> {
     match cli.command {
@@ -290,6 +302,9 @@ fn run(cli: Cli) -> Result<i32> {
                 ));
             }
             let batch = RecoverableBatch::open(&manifest)?;
+            if let Some(path) = &report {
+                batch.validate_report_path(path)?;
+            }
             let service = AppService::new(AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
@@ -313,7 +328,7 @@ fn run(cli: Cli) -> Result<i32> {
             max_pixels,
             report,
         } => {
-            // Reserve report before processing, so a stale report path cannot hide results.
+            // Early occupied-path check; the resolved plan is checked below.
             if report.as_ref().is_some_and(|p| p.exists()) {
                 return Err(Error::coded(
                     ErrorKind::OutputConflict,
@@ -367,6 +382,9 @@ fn run(cli: Cli) -> Result<i32> {
                     ));
                 }
                 let batch = service.create_batch_manifest(&path, &request, beside_sources)?;
+                if let Some(path) = &report {
+                    batch.validate_report_path(path)?;
+                }
                 return execute(report, |cancel, emit| {
                     service.execute_manifest(batch, cancel, emit)
                 });
@@ -376,6 +394,9 @@ fn run(cli: Cli) -> Result<i32> {
             } else {
                 service.plan(&request)?
             };
+            if let Some(path) = &report {
+                plan.validate_report_path(path)?;
+            }
             if dry_run {
                 print_json(&plan)?;
                 if plan
@@ -393,4 +414,31 @@ fn run(cli: Cli) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_report_conflict_preserves_stdout_and_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.json");
+        std::fs::write(&path, b"external writer").unwrap();
+        let result = BatchReport {
+            jobs: vec![],
+            summary: Default::default(),
+            elapsed_ms: 17,
+            peak_memory_bytes: 1024,
+            callback_panics: 0,
+        };
+        let mut stdout = Vec::new();
+        let error = publish_result(&result, Some(&path), &mut stdout).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::OutputConflict);
+        assert_eq!(std::fs::read(&path).unwrap(), b"external writer");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&stdout).unwrap(),
+            serde_json::to_value(result).unwrap()
+        );
+    }
 }

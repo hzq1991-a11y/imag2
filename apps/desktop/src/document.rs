@@ -49,9 +49,15 @@ enum ClosePlan {
     Invalid(String),
 }
 
-fn can_leave_document(phase: Phase, deps_busy: bool, dialog_pending: bool) -> bool {
+fn can_leave_document(
+    phase: Phase,
+    deps_busy: bool,
+    library_busy: bool,
+    dialog_pending: bool,
+) -> bool {
     !dialog_pending
         && !deps_busy
+        && !library_busy
         && !matches!(phase, Phase::Loading | Phase::Saving | Phase::Running)
 }
 
@@ -113,7 +119,12 @@ impl Desktop {
     pub(super) fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
         // A clean document can still have an in-flight batch. Exiting here
         // would bypass the worker's verification, commit or temporary cleanup.
-        if !can_leave_document(self.phase, self.deps_busy, self.dialog_pending) {
+        if !can_leave_document(
+            self.phase,
+            self.deps_busy,
+            self.library.busy(),
+            self.dialog_pending,
+        ) {
             if self.phase == Phase::Running {
                 self.status = if self.cancel_requested {
                     "正在取消，请等待清理完成后再关闭窗口。"
@@ -124,6 +135,9 @@ impl Desktop {
                 self.navigate(Tab::Status, cx);
             } else if self.deps_busy {
                 self.status = "正在处理运行库，请完成后再关闭窗口。".into();
+                cx.notify();
+            } else if self.library.busy() {
+                self.status = "正在处理预设库，请完成后再关闭窗口。".into();
                 cx.notify();
             }
             return false;
@@ -232,8 +246,12 @@ impl Desktop {
         }
     }
     pub(super) fn continue_document_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if can_leave_document(self.phase, self.deps_busy, self.dialog_pending)
-            && let Some(action) = self.document.pending.take()
+        if can_leave_document(
+            self.phase,
+            self.deps_busy,
+            self.library.busy(),
+            self.dialog_pending,
+        ) && let Some(action) = self.document.pending.take()
         {
             self.perform_document_action(action, window, cx);
         }
@@ -408,7 +426,12 @@ impl Desktop {
             self.document.close_plan(self.workflow(cx)),
             ClosePlan::Invalid(_)
         );
-        let can_select = can_leave_document(self.phase, self.deps_busy, self.dialog_pending);
+        let can_select = can_leave_document(
+            self.phase,
+            self.deps_busy,
+            self.library.busy(),
+            self.dialog_pending,
+        );
         let can_save = can_select
             && self.service_ready
             && self.phase == Phase::Idle
@@ -582,12 +605,14 @@ mod tests {
     fn close_and_discard_are_blocked_while_writes_or_batch_cleanup_are_in_flight() {
         use super::{Phase, can_leave_document};
         for phase in [Phase::Running, Phase::Saving, Phase::Loading] {
-            assert!(!can_leave_document(phase, false, false));
+            assert!(!can_leave_document(phase, false, false, false));
         }
-        assert!(!can_leave_document(Phase::Idle, true, false));
-        assert!(!can_leave_document(Phase::Idle, false, true));
-        assert!(can_leave_document(Phase::Idle, false, false));
-        assert!(can_leave_document(Phase::Failed, false, false));
+        assert!(!can_leave_document(Phase::Idle, true, false, false));
+        assert!(!can_leave_document(Phase::Idle, false, false, true));
+        for phase in [Phase::Idle, Phase::Failed] {
+            assert!(!can_leave_document(phase, false, true, false));
+            assert!(can_leave_document(phase, false, false, false));
+        }
     }
 
     #[test]

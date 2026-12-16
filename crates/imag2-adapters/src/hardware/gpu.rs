@@ -1,12 +1,13 @@
 //! Each vendor, format, direction and depth has an independent still-image probe.
 use super::{
-    ImageCodec, Layout, bmff,
+    ImageCodec, Layout, alpha, bmff,
     codec::{Codec, EncodeOptions},
     heif,
     native::Vendor,
+    readback,
     yuv::Region,
 };
-use crate::{LazyJxlBackend, VipsBackend, metadata, preview, raster::output_dimensions};
+use crate::{LazyJxlBackend, VipsBackend, metadata, preview};
 use imag2_core::*;
 use image::DynamicImage;
 use std::{
@@ -25,6 +26,7 @@ struct Sessions {
     surfaces: [[Probe<()>; 2]; 2],
     // Probe IQ modes independently so a driver limitation cannot disable CQP.
     iq: [[[Probe<()>; 2]; 2]; 2],
+    alpha: [Probe<()>; 2],
 }
 impl Sessions {
     fn probes(&self, format: ImageCodec) -> &[Probe<()>; 4] {
@@ -45,6 +47,28 @@ pub(crate) struct Gpu {
 fn jxl(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("jxl"))
+}
+fn explicit_loader(job: &ImageJob) -> Option<&str> {
+    job.operations.iter().find_map(|op| match op {
+        Operation::Vips { name, .. }
+            if imag2_core::vips::find(name).is_some_and(|spec| spec.kind == "load") =>
+        {
+            Some(name.as_str())
+        }
+        _ => None,
+    })
+}
+
+fn check_loader_route(job: &ImageJob) -> Result<()> {
+    if explicit_loader(job).is_some()
+        && (ImageCodec::from_path(&job.source).is_some() || jxl(&job.source))
+    {
+        return Err(Error::Invalid(
+            "hardware HEIF/JXL sources use their dedicated decoder; cannot bind another loader"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 fn encoding(job: &ImageJob) -> Option<EncodeOptions> {
     let (format, depth, quality, speed, chroma, quantization) = match job.export.encoder {
@@ -132,12 +156,20 @@ fn prepare_metadata(
 }
 
 fn geometry(job: &ImageJob, info: &ImageInfo, limit: u64) -> Result<(u32, u32, u64)> {
-    let dims = output_dimensions(info.width, info.height, &job.operations, limit)?;
+    // Native geometry is an admission estimate, not a complete libvips header
+    // evaluator. Do not claim predictable hardware output for these actions.
     if encoding(job).is_some() {
-        if info.has_alpha {
+        VipsBackend::check_hardware_geometry(job)?;
+    }
+    let dims = VipsBackend::native_dimensions(job, info, limit)?;
+    if encoding(job).is_some() {
+        if encoding(job).is_some_and(|o| o.format == ImageCodec::Av1)
+            && info.has_alpha
+            && !removes_alpha(job)
+        {
             return Err(Error::coded(
                 ErrorKind::UnsupportedFormat,
-                "hardware AVIF/HEIC does not support alpha channels",
+                "hardware AVIF does not support alpha channels; use a libvips flatten action to composite alpha onto a background first",
             ));
         }
         if [dims.0, dims.1]
@@ -151,6 +183,43 @@ fn geometry(job: &ImageJob, info: &ImageInfo, limit: u64) -> Result<(u32, u32, u
         }
     }
     Ok(dims)
+}
+
+fn output_limits(limits: &SchedulerConfig) -> SchedulerConfig {
+    SchedulerConfig {
+        max_input_bytes: limits.memory_budget_mb * MIB / 2,
+        ..limits.clone()
+    }
+}
+
+fn removes_alpha(job: &ImageJob) -> bool {
+    job.operations.iter().any(|op| {
+        matches!(
+            op,
+            Operation::Vips { name, .. } if name == "flatten" || name == "extract_band"
+        )
+    })
+}
+
+fn require_opaque(image: &DynamicImage) -> Result<()> {
+    if image.color().has_alpha() {
+        return Err(Error::coded(
+            ErrorKind::UnsupportedFormat,
+            "hardware AVIF/HEIC requires an opaque processed image; use a libvips flatten action to composite alpha onto a background",
+        ));
+    }
+    Ok(())
+}
+
+fn alpha_plane(image: &image::RgbaImage, cancel: &CancellationToken) -> Result<image::GrayImage> {
+    let mut plane = image::GrayImage::new(image.width(), image.height());
+    for (i, (value, pixel)) in plane.as_mut().iter_mut().zip(image.pixels()).enumerate() {
+        if i % 65536 == 0 {
+            cancel.check()?;
+        }
+        *value = pixel[3];
+    }
+    Ok(plane)
 }
 impl Gpu {
     pub(crate) fn adapters(
@@ -173,6 +242,7 @@ impl Gpu {
             })
     }
     fn validate(&self, job: &ImageJob) -> Result<()> {
+        check_loader_route(job)?;
         if job.hardware_backend() != Some(self.id()) {
             return Err(Error::Unavailable(format!(
                 "requires matching {} source or export and backend selection",
@@ -285,6 +355,73 @@ impl Gpu {
             .map_err(|e| Error::Unavailable(e.clone()))?;
         Ok(codec)
     }
+    fn require_alpha(&self, codec: &Codec, depth: u8) -> Result<()> {
+        let vendor = codec.direct().ok_or_else(|| Error::coded(
+            ErrorKind::UnsupportedFormat,
+            "HEIC alpha requires native NVIDIA or Intel; the FFmpeg bridge only supports opaque processed images",
+        ))?;
+        self.sessions.alpha[usize::from(depth == 10)]
+            .get_or_init(|| {
+                let run = || -> Result<()> {
+                    let cancel = CancellationToken::default();
+                    let limits = SchedulerConfig {
+                        backend_threads: self.threads,
+                        ..Default::default()
+                    };
+                    let dir = tempfile::tempdir()?;
+                    let primary = dir.path().join("primary.heic");
+                    let output = dir.path().join("alpha.heic");
+                    let image = image::RgbaImage::from_fn(256, 256, |x, y| {
+                        image::Rgba([
+                            if x < 128 { 220 } else { 30 },
+                            80,
+                            160,
+                            if y < 32 {
+                                0
+                            } else if y < 64 {
+                                255
+                            } else {
+                                x as u8
+                            },
+                        ])
+                    });
+                    let rgb = DynamicImage::ImageRgba8(image.clone()).into_rgb8();
+                    let options = EncodeOptions {
+                        format: ImageCodec::Hevc,
+                        depth,
+                        quality: 90,
+                        speed: Speed::Balanced,
+                        chroma: Chroma::Cs420,
+                        quantization: Quantization::Standard,
+                    };
+                    codec.encode(&rgb, &primary, options, self.threads, &cancel)?;
+                    let plane = alpha_plane(&image, &cancel)?;
+                    let raw = vendor.encode_alpha(&plane, depth, Speed::Balanced, &cancel)?;
+                    alpha::write(
+                        &primary,
+                        &raw,
+                        image.dimensions(),
+                        depth,
+                        &output,
+                        &Default::default(),
+                        &cancel,
+                    )?;
+                    let layout = ImageCodec::Hevc.inspect(&output, &limits)?;
+                    if !layout.info.has_alpha {
+                        return Err(Error::coded(
+                            ErrorKind::VerificationFailed,
+                            "HEIC alpha probe lost auxiliary image",
+                        ));
+                    }
+                    readback::verify_alpha(&output, &image, depth, &limits, &cancel)?;
+                    Ok(())
+                };
+                run().map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|e| Error::Unavailable(format!("HEIC {depth}-bit alpha probe: {e}")))?;
+        Ok(())
+    }
     fn surfaces(&self) -> &[Probe<()>; 2] {
         &self.sessions.surfaces[usize::from(self.format == ImageCodec::Hevc)]
     }
@@ -344,6 +481,10 @@ impl Gpu {
         limits: &SchedulerConfig,
         cancel: &CancellationToken,
     ) -> Result<(DynamicImage, String)> {
+        if layout.info.has_alpha {
+            let image = readback::decode_alpha(&job.source, layout, limits, cancel)?;
+            return Ok((image, "libheif CPU HEVC with alpha to RGBA8".into()));
+        }
         self.require(*format, false, layout.info.bits_per_channel)?
             .decode(*format, &job.source, layout, limits.backend_threads, cancel)
     }
@@ -393,7 +534,11 @@ impl Gpu {
             graph = processing(job, Some(&layout.transforms));
             prepare_metadata(job, Some(&layout), limits)?;
             vips.supports_pixels(&graph, &info, layout.payloads.icc.as_deref())?;
-            self.require(format, false, layout.info.bits_per_channel)?;
+            if layout.info.has_alpha {
+                readback::probe_heif().map_err(Error::Unavailable)?;
+            } else {
+                self.require(format, false, layout.info.bits_per_channel)?;
+            }
             input = Some((format, layout));
         } else if jxl(&job.source) {
             let mut jxl_job = graph;
@@ -456,7 +601,7 @@ impl ProcessingBackend for Gpu {
             .and_then(|r| r.as_ref().ok())
             .map_or_else(
                 || "not probed".into(),
-                |c| format!("{} / {} v11", c.version, self.format.name()),
+                |c| format!("{} / {} v12", c.version, self.format.name()),
             )
     }
     fn status(&self) -> ComponentStatus {
@@ -504,6 +649,14 @@ impl ProcessingBackend for Gpu {
                             "; {d}-bit same-codec device frame + geometry: {result}"
                         ));
                     }
+                    if self.format == ImageCodec::Hevc {
+                        let alpha = match self.sessions.alpha[i / 2].get() {
+                            Some(Ok(())) => "verified",
+                            Some(Err(e)) => e.as_str(),
+                            None => "not probed",
+                        };
+                        text.push_str(&format!("; {d}-bit full-range alpha auxiliary: {alpha}"));
+                    }
                 }
                 text
             }
@@ -519,14 +672,13 @@ impl ProcessingBackend for Gpu {
         self.check_job(job, &SchedulerConfig::default()).map(|_| ())
     }
     fn probe_job(&self, job: &ImageJob, limits: &SchedulerConfig) -> Result<ImageInfo> {
-        if job
-            .source
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("dng"))
-        {
-            return self.vips()?.probe_job(&processing(job, None), limits);
+        check_loader_route(job)?;
+        if ImageCodec::from_path(&job.source).is_some() || jxl(&job.source) {
+            return self.probe(&job.source, limits);
         }
-        self.probe(&job.source, limits)
+        // native_open charges original JPEG/WebP dimensions before applying
+        // decoder-side shrink/scale, then returns the actual selected geometry.
+        self.vips()?.probe_job(&processing(job, None), limits)
     }
     fn probe(&self, path: &Path, limits: &SchedulerConfig) -> Result<ImageInfo> {
         if let Some(format) = ImageCodec::from_path(path) {
@@ -555,6 +707,13 @@ impl ProcessingBackend for Gpu {
         }
         if info.bits_per_channel == 10 || encoding(job).is_some_and(|o| o.depth == 10) {
             estimate = estimate.saturating_add(peak.saturating_mul(8));
+        }
+        // HEIC actions may add alpha even to an opaque source. Reserve the
+        // second stream, retained RGBA reference, Y input and two decoder planes.
+        if info.has_alpha || encoding(job).is_some_and(|o| o.format == ImageCodec::Hevc) {
+            estimate = estimate
+                .saturating_add(peak.saturating_mul(40))
+                .saturating_add(4 * MIB);
         }
         if ImageCodec::from_path(&job.source).is_some() {
             // oneVPL requires a writable copy of the compressed bitstream.
@@ -629,6 +788,9 @@ impl ProcessingBackend for Gpu {
         // Every orthogonal map is expressible on both vendors: NVIDIA in a CUDA
         // kernel, Intel in the video processing pipe.
         let direct = input.as_ref().and_then(|(format, layout)| {
+            if layout.info.has_alpha {
+                return None;
+            }
             if job.export.color == ColorPolicy::ConvertSrgb && layout.payloads.icc.is_some() {
                 return None;
             }
@@ -701,6 +863,7 @@ impl ProcessingBackend for Gpu {
             }
         }
         let mut profile = None;
+        let mut alpha_reference = None;
         let route = if let Some(route) = route {
             if job.export.color == ColorPolicy::PreserveIcc {
                 profile = input.as_ref().and_then(|(_, l)| l.payloads.icc.clone());
@@ -708,10 +871,24 @@ impl ProcessingBackend for Gpu {
             route
         } else {
             let (image, target, decoder) = self.pixels(job, input.as_ref(), limits, cancel)?;
+            // Alpha eligibility belongs to the processed pixels: a libvips
+            // flatten/extract action may have removed the source alpha band.
+            // Never let into_rgb8 silently discard alpha that remains.
+            if options.format == ImageCodec::Av1 {
+                require_opaque(&image)?;
+            }
             if job.export.color == ColorPolicy::PreserveIcc {
                 profile = target;
             }
-            let image = image.into_rgb8();
+            let image = if image.color().has_alpha() {
+                self.require_alpha(codec, options.depth)?;
+                let rgba = image.into_rgba8();
+                let rgb = DynamicImage::ImageRgba8(rgba.clone()).into_rgb8();
+                alpha_reference = Some(rgba);
+                rgb
+            } else {
+                image.into_rgb8()
+            };
             if image.dimensions() != (width, height) {
                 return Err(Error::coded(
                     ErrorKind::VerificationFailed,
@@ -738,21 +915,56 @@ impl ProcessingBackend for Gpu {
         if let Some(bytes) = &profile {
             crate::icc::validate_color_channels(bytes, 3)?;
         }
-        if metadata.exif.is_some() || metadata.xmp.is_some() || profile.is_some() {
-            bmff::write(
-                options.format,
+        let alpha_verification = if let Some(reference) = &alpha_reference {
+            let vendor = codec.direct().ok_or_else(|| {
+                Error::coded(
+                    ErrorKind::UnsupportedFormat,
+                    "HEIC alpha requires a native NVIDIA or Intel encoder",
+                )
+            })?;
+            let plane = alpha_plane(reference, cancel)?;
+            let stream = vendor.encode_alpha(&plane, options.depth, options.speed, cancel)?;
+            drop(plane);
+            let combined = dir.path().join("alpha.heic");
+            alpha::write(
                 &encoded,
-                metadata.exif.as_deref(),
-                metadata.xmp.as_deref(),
-                profile.as_deref(),
+                &stream,
+                (width, height),
+                options.depth,
+                &combined,
+                &bmff::Payloads {
+                    exif: metadata.exif.clone(),
+                    xmp: metadata.xmp.clone(),
+                    icc: profile.clone(),
+                },
+                cancel,
             )?;
-        }
-        fs::copy(&encoded, output)?;
-        codec_verify(vips, output, (width, height), options, limits, cancel)?;
-        let bounds = SchedulerConfig {
-            max_input_bytes: limits.memory_budget_mb * MIB / 2,
-            ..limits.clone()
+            drop(stream);
+            let verified = readback::verify_alpha(
+                &combined,
+                reference,
+                options.depth,
+                &output_limits(limits),
+                cancel,
+            )?;
+            cancel.check()?;
+            fs::copy(&combined, output)?;
+            Some(verified)
+        } else {
+            if metadata.exif.is_some() || metadata.xmp.is_some() || profile.is_some() {
+                bmff::write(
+                    options.format,
+                    &encoded,
+                    metadata.exif.as_deref(),
+                    metadata.xmp.as_deref(),
+                    profile.as_deref(),
+                )?;
+            }
+            fs::copy(&encoded, output)?;
+            codec_verify(vips, output, (width, height), options, limits, cancel)?;
+            None
         };
+        let bounds = output_limits(limits);
         let actual = bmff::read(options.format, output, &bounds)
             .map_err(|e| Error::coded(ErrorKind::VerificationFailed, e.to_string()))?;
         if actual.exif != metadata.exif || actual.xmp != metadata.xmp || actual.icc != profile {
@@ -794,10 +1006,18 @@ impl ProcessingBackend for Gpu {
             width: Some(width),
             height: Some(height),
             method: format!(
-                "{route}{tuning}; single {} {}-bit 4:2:0 nclx 1/13/1 limited; {policy}; {color}; independent {} full decode",
+                "{route}{tuning}; {} {} {}-bit 4:2:0 primary nclx 1/13/1 limited; {policy}; {color}; independent {} full decode{}",
+                if alpha_verification.is_some() {
+                    "dual-item"
+                } else {
+                    "single"
+                },
                 options.format.name(),
                 options.depth,
-                options.format.verifier()
+                options.format.verifier(),
+                alpha_verification.map_or(String::new(), |s| format!(
+                    "; hardware alpha Q100 standard; {s}"
+                ))
             ),
         })
     }
@@ -841,3 +1061,178 @@ impl ProcessingBackend for Gpu {
     }
 }
 use super::codec::verify as codec_verify;
+
+#[cfg(test)]
+mod alpha_policy_tests {
+    use super::*;
+    use image::RgbImage;
+    use std::path::PathBuf;
+
+    fn info(has_alpha: bool) -> ImageInfo {
+        ImageInfo {
+            width: 514,
+            height: 320,
+            channels: if has_alpha { 4 } else { 3 },
+            bits_per_channel: 8,
+            frames: 1,
+            format: "png".into(),
+            has_alpha,
+        }
+    }
+
+    fn job(operation: Option<Operation>) -> ImageJob {
+        ImageJob {
+            source: PathBuf::from("alpha.png"),
+            operations: operation.into_iter().collect(),
+            export: ExportSpec {
+                encoder: EncoderConfig::Avif {
+                    quality: 75,
+                    bit_depth: 8,
+                    chroma: Chroma::Cs420,
+                    speed: Speed::Balanced,
+                    quantization: Quantization::Standard,
+                },
+                metadata: MetadataPolicy::Strip,
+                color: ColorPolicy::ConvertSrgb,
+                backend: BackendPreference::Auto,
+                naming: "{stem}_out.{ext}".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn flatten_defers_alpha_rejection_to_the_processed_pixels() {
+        let flatten = Operation::Vips {
+            name: "flatten".into(),
+            args: Default::default(),
+        };
+        assert!(geometry(&job(Some(flatten)), &info(true), 100_000_000).is_ok());
+        let plain = job(Some(Operation::Rotate { degrees: 90 }));
+        let error = geometry(&plain, &info(true), 100_000_000).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedFormat);
+    }
+
+    #[test]
+    fn final_alpha_is_still_rejected_before_encoding() {
+        assert!(require_opaque(&DynamicImage::ImageRgb8(RgbImage::new(1, 1))).is_ok());
+        let error =
+            require_opaque(&DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedFormat);
+        assert!(error.to_string().contains("flatten"));
+    }
+
+    #[test]
+    fn heic_accepts_alpha_after_actions_but_avif_stays_opaque() {
+        let mut heic = job(None);
+        heic.export.encoder = EncoderConfig::Heic {
+            quality: 75,
+            bit_depth: 8,
+            chroma: Chroma::Cs420,
+            speed: Speed::Balanced,
+            quantization: Quantization::Standard,
+        };
+        assert!(geometry(&heic, &info(true), 100_000_000).is_ok());
+        assert!(geometry(&job(None), &info(true), 100_000_000).is_err());
+    }
+
+    fn native(name: &str, args: &[(&str, &str)]) -> Operation {
+        Operation::Vips {
+            name: name.into(),
+            args: args
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn native_geometry_matches_action_order_and_retains_intermediate_budget() {
+        let mut graph = job(None);
+        graph.operations = vec![
+            native("resize", &[("scale", "2")]),
+            native("rot", &[("angle", "d90")]),
+            Operation::Crop {
+                x: 0,
+                y: 0,
+                width: 512,
+                height: 768,
+            },
+            native(
+                "extract_area",
+                &[
+                    ("left", "0"),
+                    ("top", "0"),
+                    ("width", "256"),
+                    ("height", "512"),
+                ],
+            ),
+        ];
+        assert_eq!(
+            geometry(&graph, &info(false), 1_000_000).unwrap(),
+            (256, 512, 1028 * 640)
+        );
+        assert_eq!(
+            geometry(&graph, &info(false), 600_000).unwrap_err().kind(),
+            ErrorKind::BudgetExceeded
+        );
+        let display = preview::display_job(&graph, 96);
+        assert_eq!(
+            VipsBackend::native_dimensions(&display, &info(false), 1_000_000).unwrap(),
+            (48, 96, 1028 * 640)
+        );
+    }
+
+    #[test]
+    fn native_geometry_keeps_builtin_cover_intermediate_peak() {
+        let mut graph = job(None);
+        graph.operations = vec![Operation::Resize {
+            width: 256,
+            height: 512,
+            fit: Fit::Cover,
+            upscale: true,
+        }];
+        assert_eq!(
+            geometry(&graph, &info(false), 400_000).unwrap_err().kind(),
+            ErrorKind::BudgetExceeded
+        );
+    }
+
+    #[test]
+    fn output_readback_uses_memory_bound_without_relaxing_pixels() {
+        let limits = SchedulerConfig {
+            max_input_bytes: 1024,
+            max_pixels: 500_000,
+            memory_budget_mb: 256,
+            ..Default::default()
+        };
+        let output = output_limits(&limits);
+        assert_eq!(output.max_input_bytes, 128 * MIB);
+        assert_eq!(output.max_pixels, limits.max_pixels);
+        assert_eq!(output.memory_budget_mb, limits.memory_budget_mb);
+        assert_eq!(output.backend_threads, limits.backend_threads);
+    }
+
+    #[test]
+    fn native_loaders_cannot_bypass_dedicated_heif_or_jxl_decoders() {
+        let mut graph = job(Some(native("jpegload", &[("shrink", "2")])));
+        for name in ["source.heic", "source.HEIF", "source.avif", "source.jxl"] {
+            graph.source = PathBuf::from(name);
+            assert!(check_loader_route(&graph).is_err(), "{name}");
+        }
+        graph.source = PathBuf::from("source.jpg");
+        assert!(check_loader_route(&graph).is_ok());
+    }
+
+    #[test]
+    fn hardware_rejects_geometry_without_a_verified_prediction() {
+        for name in ["affine", "similarity", "rotate", "rot45", "text"] {
+            let graph = job(Some(native(name, &[])));
+            assert_eq!(
+                geometry(&graph, &info(false), 1_000_000)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::UnsupportedFormat
+            );
+        }
+    }
+}

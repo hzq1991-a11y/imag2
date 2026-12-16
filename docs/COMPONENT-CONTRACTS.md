@@ -1,5 +1,11 @@
 # 组件接口核验与实现边界
 
+## v30 Alpha 硬件输出：HEIC 双图与 AVIF 动作后不透明
+
+硬件 AVIF/HEIC 后端按动作执行后的最终帧判断 Alpha：源 PNG 带 Alpha 时，预检只把 libvips `flatten`/`extract_band` 视为可能移除 Alpha 的动作；执行期在 `into_rgb8()` 前核对处理后的 `DynamicImage`，AVIF 残余 Alpha 一律报 `unsupported_format`，HEIC 则进入本项目规范双 item 路径。`ImageJob::hardware_backend()` 只排除 `EncoderConfig::Vips` 等专用编码器；`vips/policy.rs` 在 `convert_srgb`/`preserve_icc` 等活动策略下放行不转换工作色空间的 `flatten` 与 `extract_band`。
+
+HEIC 透明输出由 `hardware/alpha.rs` 写私有规范标记的双 item 容器：主图和隐藏辅助图分别由独立的硬件 HEVC 会话编码，Alpha 是真实 4:2:0、全范围、straight、通用 CICP `auxC`，通过 `auxl` 指向主图；两个 item 各有 `ispe`/`pixi`/`hvcC`，主图保留 limited、EXIF/XMP 与 ICC 策略。Alpha 使用 Q100/standard（有损），独立回读 `has_alpha=true`、零警告、尺寸/位深一致，并报告原生及归一化 Alpha 误差；默认门槛为规范最大误差不超过 4/255 且 MAE 不超过 0.5/255。`readback::decode_alpha` 在调用 libheif 前对同一缓冲再次做规范布局检查并与预检布局比较，避免替换窗口；`readback::verify_alpha` 同时验证主图与 Alpha 解码。直接转码、第三方辅助图、未知/重复/错误引用和损坏 extent 明确拒绝。AVIF 保留 Alpha 的硬件输出以及“硬件主图 + 软件单色 Alpha”混合模式不提供；需要保留透明度的 AVIF 使用软件编码。软件 HEIC/AVIF 与 `flatten` 路径保持原契约。
+
 ## v19 libvips 策略扩展与路径统一
 
 libvips 原生文件管线现与普通像素路径共用 `metadata.rs` 与 `icc.rs` 的有界读取、写回和独立验证层。活动策略（元数据或 ICC 非默认）只接受 `jpegsave` / `pngsave` / `webpsave` / `tiffsave` 和主 JPEG / PNG / WebP / 经典 TIFF 单帧输入；`vips/policy.rs` 集中判定输出、加载器、TIFF 选项与动作白名单，`vips/export.rs` 在编码后写回策略数据并校验通道，并对默认 Strip 的单图经典 TIFF 同样重写并验证目录，避免 libvips 合成的描述性标签残留；复杂 TIFF 布局在 Strip 下保留编码器目录标签并在验证说明中明确标注，旧版 strip 兼容性不变。`vips/pixels.rs` 为原生/JXL 内存交接图复用同一路径。未经色彩空间验证的动作、生成器、频域和 band 变换在彩策略活动时拒绝。路径边界统一由 `imag2_core::native_path` 处理 Windows 分隔符、UNC、扩展路径与非配对代理码元，CLI/桌面显示与文件系统边界均保留原生形式；`BatchPlan` 以 `Arc<HashSet<String>>` 共享源路径索引并按作业补充 canonical alias 检查，当前源也经 canonicalize 与原始路径双重保护，快速预览缓存键哈希原始路径字节。预览的 `PreserveIcc` 在 libvips 图内先按原工作色空间操作，完成后再转换到显示 sRGB；普通与原生路径一致，硬件和 raster 路径沿用提前转换并明确标注。

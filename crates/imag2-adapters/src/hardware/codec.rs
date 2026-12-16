@@ -223,6 +223,12 @@ impl Codec {
         threads: usize,
         cancel: &CancellationToken,
     ) -> Result<(DynamicImage, String)> {
+        if layout.info.has_alpha {
+            return Err(Error::coded(
+                ErrorKind::UnsupportedFormat,
+                "HEIC alpha requires the bounded RGBA decode route",
+            ));
+        }
         // Report the transport that actually produced the pixels: the libheif
         // fallback below is a different decoder from the probed device one.
         let mut direct_label = self.label(format, false);

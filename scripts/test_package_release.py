@@ -26,6 +26,7 @@ class PackageTests(unittest.TestCase):
         self.put('SOURCE-OFFER.md')
         self.put('docs/LIBVIPS.md')
         self.put('docs/RECOVERY.md')
+        self.put('docs/GPU-ALPHA.md')
         self.put('target/release/imag2.exe', pe + bytes(86) + b'\x03\x00')
         self.put('target/release/imag2-desktop.exe', pe + bytes(86) + b'\x02\x00')
         for name in release.VIPS_CONFIG:
@@ -98,6 +99,12 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             release.package(self.root)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_release_label_and_alpha_documentation(self):
+        path, _ = release.package(self.root, self.output, 'v32')
+        with zipfile.ZipFile(path) as archive:
+            self.assertTrue(archive.read('README.txt').decode('utf-8-sig').startswith('imag2 v32'))
+            self.assertIn('docs/GPU-ALPHA.md', archive.namelist())
 
     def test_bad_input_never_produces_zip(self):
         for name, data in [('target/release/imag2.exe', b'wrong architecture'),

@@ -477,7 +477,13 @@ fn roundtrip_on(workflow: &str, depth: u8, intel: bool) {
     batch.inputs.extend([odd, alpha]);
     let token = CancellationToken::default();
     let report = app.run(&batch, &token, |_| {}).unwrap();
-    assert_eq!(report.summary.succeeded, 1, "{:?}", report.jobs);
+    let heic = workflow.contains("heic");
+    assert_eq!(
+        report.summary.succeeded,
+        if heic { 2 } else { 1 },
+        "{:?}",
+        report.jobs
+    );
     let encoded = &report.jobs[0];
     assert!(
         encoded
@@ -487,12 +493,23 @@ fn roundtrip_on(workflow: &str, depth: u8, intel: bool) {
             .method
             .contains(if intel { "oneVPL HW encode" } else { "NVENC" })
     );
-    for job in &report.jobs[1..] {
+    for job in &report.jobs[1..if heic { 2 } else { 3 }] {
         assert_eq!(
             job.error.as_ref().unwrap().code,
             ErrorKind::UnsupportedFormat
         );
         assert!(!job.output.exists());
+    }
+    if heic {
+        assert!(
+            report.jobs[2]
+                .verification
+                .as_ref()
+                .unwrap()
+                .method
+                .contains("alpha")
+        );
+        assert!(report.jobs[2].output.exists());
     }
     assert_eq!(fs::read(&source).unwrap(), bytes);
     let mut decode = request(
@@ -569,4 +586,82 @@ fn roundtrip_on(workflow: &str, depth: u8, intel: bool) {
         ErrorKind::BudgetExceeded
     );
     assert!(!decode.output_dir.exists());
+}
+
+#[test]
+#[ignore = "requires native NVIDIA/Intel hardware encoders and libvips"]
+fn flatten_alpha_png_before_hardware_avif_and_heic() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("alpha.png");
+    image::RgbaImage::from_fn(514, 320, |x, y| {
+        image::Rgba([
+            (x * 3) as u8,
+            (y * 5) as u8,
+            (x + y) as u8,
+            if x < 128 { 0 } else { 255 },
+        ])
+    })
+    .save(&source)
+    .unwrap();
+    let app = AppService::new(AdapterConfig::default());
+    let token = CancellationToken::default();
+    for (preset_name, backend) in [
+        ("nvidia-avif.json", "nvidia-avif"),
+        ("intel-heic.json", "intel-heic"),
+    ] {
+        let mut req = request(&source, &dir.path().join(backend), preset_name);
+        let mut workflow = req.workflow;
+        let mut export_node = workflow.nodes.pop().unwrap();
+        let source_id = workflow.nodes[0].id.clone();
+        workflow.nodes.push(Node {
+            id: "flatten".into(),
+            inputs: vec![source_id],
+            kind: NodeKind::Operation {
+                operation: Operation::Vips {
+                    name: "flatten".into(),
+                    args: [("background".into(), "255,255,255".into())].into(),
+                },
+            },
+        });
+        export_node.inputs = vec!["flatten".into()];
+        workflow.nodes.push(export_node);
+        req.workflow = workflow;
+
+        let report = app.run(&req, &token, |_| {}).unwrap();
+        assert_eq!(report.summary.succeeded, 1, "{backend}: {:?}", report.jobs);
+        let job = &report.jobs[0];
+        assert_eq!(job.backend.as_deref(), Some(backend));
+        assert!(
+            job.verification
+                .as_ref()
+                .unwrap()
+                .method
+                .contains("from RGB8"),
+            "{backend}: {:?}",
+            job.verification
+        );
+
+        let service = PreviewService::new(
+            app.clone(),
+            PreviewConfig {
+                directory: dir.path().join(format!("cache-{backend}")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let preview = PreviewRequest {
+            source: source.clone(),
+            workflow: req.workflow.clone(),
+            branch: "gpu".into(),
+            maximum_edge: 96,
+            scheduler: req.scheduler.clone(),
+        };
+        for view in [
+            service.render_interactive(&preview, &token).unwrap(),
+            service.render(&preview, &token).unwrap(),
+        ] {
+            assert_eq!((view.width, view.height), (96, 60));
+            assert!(view.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        }
+    }
 }

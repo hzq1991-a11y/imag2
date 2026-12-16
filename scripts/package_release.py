@@ -1,4 +1,4 @@
-"""Package prebuilt Windows x64 binaries for local testing (Python 3.11+)."""
+"""Package prebuilt Windows x64 binaries (Python 3.11+)."""
 import argparse
 import hashlib
 import json
@@ -55,7 +55,7 @@ SOURCE_NOTICES = ('lcms2-2.20/LICENSE', 'libheif-1.23.7/COPYING', 'libde265-1.1.
                   'libjxl-0.13.0/PATENTS', 'vips-8.19.0/libvips/foreign/libnsgif/COPYING')
 NV_HEADERS = ('dynlink_cuda.h', 'dynlink_cuviddec.h', 'dynlink_nvcuvid.h', 'nvEncodeAPI.h')
 
-START = '''imag2 {version} · Windows x64 本地测试版
+START = '''imag2 {version} · Windows x64 便携版
 
 1. 在资源管理器中右键 ZIP，选择“全部解压”，解压到工作区外的普通用户目录（如“文档”下的新文件夹）。
 2. 双击解压后的 imag2-desktop.exe，无需管理员权限。不要在 ZIP 或工作区内直接启动。请保留同级 third_party 文件夹及其目录结构。
@@ -76,6 +76,8 @@ START = '''imag2 {version} · Windows x64 本地测试版
 
 16. v26 可运行 .\\imag2.exe inspect-dng --camera photo.dng 查看相机、曝光、白平衡、黑白电平和裁切标签。缺失字段省略，异常字段见 camera.issues。此命令只读，普通显影的 strip 策略不变。
 17. v27 新增 imag2 专用 CFA 无损归档（schema 4）：用 examples/dng-cfa-jxl.json 压缩无压缩 16 位 2×2 Bayer DNG，imag2 可重新输入、预览及显影；用 examples/dng-cfa-restore.json 逐字节恢复原片并核对 SHA-256。归档保留相机元数据，自动解码依赖项目随包 libjxl，外部 RAW 软件不保证兼容。请保留原片；旧 LinearRaw DNG JXL 继续可用。
+18. v30 起 HEIC 支持 NVIDIA/Intel 双图硬件编码保留 Alpha，Alpha 为有损编码；详情见 docs/GPU-ALPHA.md。AVIF 硬件导出仍要求动作后的图像无 Alpha，可先用 flatten 合成背景。
+19. v31/v32 修复目录遍历预算、临时文件身份检查、工作流索引保护、报告路径冲突、显式 TIFF 单页及 JPEG/WebP 原图预算。硬件导出只接受已确认尺寸语义的动作，未验证动作会在预检中提示使用软件导出。
 
 普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
 本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。
@@ -112,7 +114,7 @@ def inputs(root: Path) -> dict[str, Path]:
     for name in EXAMPLES.split():
         files[f'examples/{name}.json'] = root / f'examples/{name}.json'
     for relative in ('Cargo.lock', 'COPYING', 'THIRD_PARTY_NOTICES.md', 'SOURCE-OFFER.md',
-                     'docs/LIBVIPS.md', 'docs/RECOVERY.md', LOCK, f'{VIPS}/versions.json', f'{VIPS}/LICENSE',
+                     'docs/LIBVIPS.md', 'docs/RECOVERY.md', 'docs/GPU-ALPHA.md', LOCK, f'{VIPS}/versions.json', f'{VIPS}/LICENSE',
                      'third_party/libvpl/LICENSE'):
         files[relative] = root / relative
     for name in JXL_LICENSES.split():
@@ -149,10 +151,14 @@ def nv_notices(root: Path) -> bytes:
     return b'\n\n'.join(notices) + b'\n'
 
 
-def package(root: Path, output: Path | None = None) -> tuple[Path, str]:
+def package(root: Path, output: Path | None = None, label: str | None = None) -> tuple[Path, str]:
     root = root.resolve()
     with (root / 'Cargo.toml').open('rb') as stream:
         version = tomllib.load(stream)['workspace']['package']['version']
+    if label is not None:
+        if not label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_' for c in label):
+            raise ValueError('Release label must contain only ASCII letters, digits, dot, dash or underscore')
+        version = label
     if output is None:
         output = root / 'out' / f'imag2-{version}-windows-x64-test.zip'
     if output.suffix.lower() != '.zip':
@@ -177,9 +183,10 @@ def package(root: Path, output: Path | None = None) -> tuple[Path, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-o', '--output', type=Path, help='New ZIP path (default: out/imag2-VERSION-windows-x64-test.zip)')
+    parser.add_argument('--label', help='Release label printed in the package README, e.g. v32')
     args = parser.parse_args()
     try:
-        output, digest = package(ROOT, args.output)
+        output, digest = package(ROOT, args.output, args.label)
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
     print(f'ZIP: {output.absolute()}\nSHA-256: {digest}')

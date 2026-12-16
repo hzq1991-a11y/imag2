@@ -24,6 +24,9 @@ fn loader(job: &ImageJob) -> Option<(&str, &Args)> {
         None
     }
 }
+fn reduced_raster_loader(job: &ImageJob) -> bool {
+    loader(job).is_some_and(|(name, _)| matches!(name, "jpegload" | "webpload"))
+}
 fn buffered_raw(name: &str, path: &Path) -> bool {
     cfg!(windows) && name == "dcrawload" && !path.as_os_str().is_ascii()
 }
@@ -107,6 +110,24 @@ fn geometry(op: &Operation, w: u32, h: u32) -> Result<(u32, u32)> {
         "resize" => (a * x("scale", 1.), b * x("vscale", x("scale", 1.))),
         "replicate" => (a * x("across", 1.), b * x("down", 1.)),
         "zoom" => (a * x("xfac", 1.), b * x("yfac", 1.)),
+        "subsample" => {
+            let size = (a / x("xfac", 1.), b / x("yfac", 1.));
+            if size.0 < 1. || size.1 < 1. {
+                return Err(Error::Invalid(
+                    "subsample would produce an empty image".into(),
+                ));
+            }
+            (size.0.floor(), size.1.floor())
+        }
+        "bandfold" => {
+            let factor = x("factor", 0.);
+            let factor = if factor == 0. { a } else { factor };
+            if a % factor != 0. {
+                return Err(Error::Invalid("bandfold factor must divide width".into()));
+            }
+            (a / factor, b)
+        }
+        "bandunfold" if x("factor", 0.) > 0. => (a * x("factor", 0.), b),
         "shrink" | "reduce" | "reduceh" | "reducev" | "shrinkh" | "shrinkv" => {
             (a / x("hshrink", 1.), b / x("vshrink", 1.))
         }
@@ -136,13 +157,100 @@ fn geometry(op: &Operation, w: u32, h: u32) -> Result<(u32, u32)> {
     Ok((size.0.round().max(1.) as u32, size.1.round().max(1.) as u32))
 }
 fn peak_pixels(job: &ImageJob, info: &ImageInfo) -> Result<u64> {
-    let (mut w, mut h) = (info.width, info.height);
-    let mut peak = u64::from(w) * u64::from(h);
-    for op in &job.operations {
-        (w, h) = geometry(op, w, h)?;
-        peak = peak.max(u64::from(w) * u64::from(h));
+    Ok(VipsBackend::native_dimensions(job, info, u64::MAX)?.2)
+}
+
+impl VipsBackend {
+    /// Only operations with verified geometry may use the hardware predictor.
+    pub(crate) fn check_hardware_geometry(job: &ImageJob) -> Result<()> {
+        for op in &job.operations {
+            let Operation::Vips { name, args } = op else {
+                continue;
+            };
+            let spec = spec(name)?;
+            let known = spec.kind == "load"
+                || matches!(
+                    name.as_str(),
+                    "resize"
+                        | "replicate"
+                        | "zoom"
+                        | "subsample"
+                        | "bandfold"
+                        | "shrink"
+                        | "reduce"
+                        | "reduceh"
+                        | "reducev"
+                        | "shrinkh"
+                        | "shrinkv"
+                        | "rot"
+                        | "flip"
+                        | "extract_area"
+                        | "smartcrop"
+                        | "embed"
+                        | "gravity"
+                        | "flatten"
+                        | "extract_band"
+                        | "addalpha"
+                        | "premultiply"
+                        | "unpremultiply"
+                        | "invert"
+                        | "linear"
+                        | "gamma"
+                        | "cast"
+                        | "colourspace"
+                        | "sRGB2HSV"
+                        | "HSV2sRGB"
+                        | "sRGB2scRGB"
+                        | "scRGB2sRGB"
+                        | "CICP2scRGB"
+                        | "scRGB2CICP"
+                        | "sRGB2BW"
+                        | "gaussblur"
+                        | "sharpen"
+                        | "median"
+                        | "rank"
+                )
+                || (name == "bandunfold" && num(args, "factor", 0.) > 0.);
+            if !known {
+                return Err(Error::coded(
+                    ErrorKind::UnsupportedFormat,
+                    format!(
+                        "hardware output geometry is not verified for libvips {name}; use verified geometry actions or a software export"
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
-    Ok(peak)
+    /// Shared admission geometry for native actions and ordinary pixel steps.
+    /// Keep intermediate peaks even when a later operation shrinks the image.
+    pub(crate) fn native_dimensions(
+        job: &ImageJob,
+        info: &ImageInfo,
+        max_pixels: u64,
+    ) -> Result<(u32, u32, u64)> {
+        let (mut w, mut h) = (info.width, info.height);
+        let mut peak = u64::from(w) * u64::from(h);
+        if peak > max_pixels {
+            return Err(budget());
+        }
+        for op in &job.operations {
+            op.validate()?;
+            if matches!(op, Operation::Vips { .. }) {
+                (w, h) = geometry(op, w, h)?;
+            } else {
+                let (next_w, next_h, step_peak) =
+                    crate::raster::output_dimensions(w, h, std::slice::from_ref(op), max_pixels)?;
+                (w, h) = (next_w, next_h);
+                peak = peak.max(step_peak);
+            }
+            peak = peak.max(u64::from(w) * u64::from(h));
+            if peak > max_pixels {
+                return Err(budget());
+            }
+        }
+        Ok((w, h, peak))
+    }
 }
 pub(super) fn estimate(job: &ImageJob, info: &ImageInfo, threads: usize) -> Result<u64> {
     let mut peak = peak_pixels(job, info)?;
@@ -159,6 +267,23 @@ pub(super) fn estimate(job: &ImageJob, info: &ImageInfo, threads: usize) -> Resu
         step = step.max(64 * u64::from(info.channels));
     }
     let mut graph = bytes(peak, step, threads).saturating_add(policy::reserve(job));
+    if reduced_raster_loader(job) {
+        // Header dimensions only: the portable backend rejects animation even
+        // when the native job explicitly selected one page.
+        let (width, height) = image::ImageReader::open(&job.source)
+            .map_err(source_error)?
+            .with_guessed_format()
+            .map_err(source_error)?
+            .into_dimensions()
+            .map_err(source_error)?;
+        let original_pixels = u64::from(width) * u64::from(height);
+        let loaded_pixels = u64::from(info.width) * u64::from(info.height);
+        graph = graph.saturating_add(
+            original_pixels
+                .saturating_sub(loaded_pixels)
+                .saturating_mul(step.max(32)),
+        );
+    }
     if let Some(memory) = dng {
         graph = memory.peak(graph, threads);
     } else if loader(job)
@@ -245,6 +370,9 @@ impl VipsBackend {
         }
         if meta.len() > limits.max_input_bytes {
             return Err(budget());
+        }
+        if reduced_raster_loader(job) {
+            self.probe(path, limits)?;
         }
         let filename = path_cstring(path)?;
         let (name, mut args) = if let Some((name, args)) = loader(job) {
@@ -393,6 +521,28 @@ impl VipsBackend {
                 "multi-page input: select a decoder and page explicitly",
             ));
         }
+        if info.frames > 1
+            && loader(job).is_some()
+            && name != "jp2kload"
+            && num(&args, "n", 1.) == 1.
+        {
+            let (_, height) = image.dimensions()?;
+            let page = num(&args, "page", 0.);
+            let page_height = image.integer(c"page-height")?.unwrap_or(height as c_int);
+            if page >= f64::from(info.frames) || page_height <= 0 || page_height as u32 != height {
+                return Err(Error::coded(
+                    ErrorKind::UnsupportedFormat,
+                    "selected page header is inconsistent",
+                ));
+            }
+            image = self
+                .api
+                .unary(&image, self.api.copy, "copy selected page header")?;
+            // SAFETY: mutate only the private header after confirming it contains
+            // exactly the single requested page, not an unverified page strip.
+            unsafe { (self.api.set_int)(image.raw(), c"n-pages".as_ptr(), 1) };
+            info.frames = 1;
+        }
         // dcrawload 8.19 disables LibRaw rotation and only translates flip
         // codes for 1/3/6/8. Restore the TIFF value on a private header so
         // autorot also handles mirrors, exactly once and before user edits.
@@ -527,6 +677,36 @@ impl VipsBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deterministic_native_geometry_uses_integer_subsampling_and_band_factors() {
+        let action = |name: &str, values: &[(&str, &str)]| Operation::Vips {
+            name: name.into(),
+            args: values
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        };
+        assert_eq!(
+            geometry(
+                &action("subsample", &[("xfac", "2"), ("yfac", "3")]),
+                513,
+                770
+            )
+            .unwrap(),
+            (256, 256)
+        );
+        assert_eq!(
+            geometry(&action("bandfold", &[("factor", "2")]), 512, 256).unwrap(),
+            (256, 256)
+        );
+        assert_eq!(
+            geometry(&action("bandunfold", &[("factor", "2")]), 256, 256).unwrap(),
+            (512, 256)
+        );
+        assert!(geometry(&action("subsample", &[("xfac", "1000")]), 512, 256).is_err());
+        assert!(geometry(&action("bandfold", &[("factor", "3")]), 512, 256).is_err());
+    }
 
     #[test]
     fn dng_peak_covers_unpack_blob_copy_and_live_graph() {

@@ -1,5 +1,15 @@
 # imag2 交接文档（HANDOFF）
 
+## 2026-12-17 · v44 运行期写入拒绝诊断 · Low 启动令牌，不是编码或目录 ACL（当前）
+
+用户反馈新版转换仍报 `io: 无法写入 …\图片\新建文件夹：拒绝访问。 (os error 5)`，临时路径为 `.imag2-*.jxl`。未开子智能体。检查目标目录、进程令牌并用同一 101.9MP 原图复现，确认问题在启动权限而非大图编解码、输出目录 ACL 或磁盘占用。
+
+- **目录正常。** `C:\Users\Administrator\图片\新建文件夹` 无 Deny ACE，当前 Administrator 有继承的 FullControl；Defender Controlled Folder Access 关闭且无相关拦截事件。用 `runas /trustlevel:0x20000` 产生的普通权限限制令牌创建临时探针成功并删除，记录在[普通令牌写入探针](out/diagnose-write-v44/normal-token-write-result.txt)。
+- **精确复现 Low 启动问题。** DSH 默认终端进程为 Low Mandatory Level（S-1-16-4096）。从该 Low 上下文运行最终 v44 `target/release/imag2.exe`（文件本身是签名 Medium），即使 `--max-pixels 120000000 --memory-mb 12288` 已通过，也在约 20ms 内、编码开始前的 `tempfile_in` 阶段以完全相同的 `io`/os error5 临时文件错误失败；文件完整性标签不会提升子进程令牌。见[Low 令牌报告](out/diagnose-write-v44/low-token-report.json)。
+- **正常权限成功并已交付结果。** 同一签名 v44 包内 CLI 在普通限制令牌下实际转换了原图字节相同的副本，`examples/jpeg-to-jxl.json`、120MP/12288MiB、1 worker/2 后端线程，`succeeded`、backend `jxl`、libjxl 完整重构比对通过；输出 `C:\Users\Administrator\图片\新建文件夹\Machi 馬吉 - The Herta Swimsuit (1)_output.jxl`，**41,745,098 B、SHA-256 `c4710f5f153a4b45e7f39b2e9efff38b9a189aa05ba8324b08ef12271c0f8240`**。见[普通令牌成功报告](out/diagnose-write-v44/medium-token-report.json)和[诊断绑定](out/diagnose-write-v44/diagnosis.json)。
+- **当前给用户的可运行副本。** 保持 GitHub 与本地正式 ZIP 原样，另把已验签 v44 解压至桌面正常目录 `C:\Users\Administrator\Desktop\imag2-v44-signed`；`imag2.exe`/`imag2-desktop.exe` 均为有效签名、普通 Medium 交付标签。用户应关闭旧窗口（桌面另有旧 v42 目录）后，从正常 Windows 文件管理器直接双击此新目录的 `imag2-desktop.exe`，不要经 DSH 的 Low 终端/文件打开入口启动。不要用 DSH 工具把该桌面副本拉回 Low 进程。
+- **改进方向。** 现有 `output_error` 对所有 PermissionDenied 都提示“选择有写入权限的目录”，即使目录本身可写但进程只有 Low 令牌，提示会误导。应由 desktop/CLI 在启动或输出错误处检测 Low 完整性，明确告知从正常权限启动，或提供显式 UAC/正常权限重启；本轮只诊断并交付实际输出，未改生产源码/版本/包，避免把运行环境问题冒充编码修复。
+
 ## 2026-12-17 · v44 发布包高完整性重编、本机签名与 GitHub 资产替换（当前）
 
 按用户追加要求核对构建权限并完成修正，未开子智能体。确认此前 v44 的 `target/release`、正式 ZIP 及低权限解压副本继承了 DSH 工作区的 Low 完整性标签，且两个自编 EXE 均无 Authenticode 签名；不是原图或编解码功能回退。本轮不改应用源码、依赖、默认值或 v44 标签，只重编、签名、重打包并以同一文件名替换已经授权的 Release 资产。

@@ -1,5 +1,12 @@
 # imag2 TODO
 
+## v44 运行期写入拒绝诊断 · Low 启动令牌（2026-12-17，当前）
+
+- [x] 复现用户 `io`/os error 5：目标目录 `C:\Users\Administrator\图片\新建文件夹` 对当前 Administrator 有继承 FullControl 且无 Deny ACE，Defender CFA 关闭；正常限制令牌可创建/删除临时探针。用 DSH 默认 Low Mandatory Level 令牌运行最终签名 v44 CLI，在编码前 `tempfile_in` 阶段约 20ms 精确复现相同错误，报告见[Low 令牌](../out/diagnose-write-v44/low-token-report.json)。
+- [x] 用签名 v44 包内 CLI 在正常限制令牌下实际转换原图字节相同副本（JXL 预算120MP/12288MiB）成功且 libjxl 逐字节重构比对通过；输出到用户原目标 `Machi 馬吉 - The Herta Swimsuit (1)_output.jxl`，41,745,098 B、SHA-256 `c4710f5f153a4b45e7f39b2e9efff38b9a189aa05ba8324b08ef12271c0f8240`；见[普通令牌报告](../out/diagnose-write-v44/medium-token-report.json)、[绑定](../out/diagnose-write-v44/diagnosis.json)。
+- [x] 把已验签 v44 解压到桌面正常目录 `C:\Users\Administrator\Desktop\imag2-v44-signed`，保留旧 v42 目录；从正常 Windows 界面双击新目录的桌面程序即可用，不要从 Low DSH 终端/文件入口启动。交付 EXE 文件为 Medium 不会把 Low 调用者提升为普通令牌。
+- [ ] 改进 UX：`output_error` 当前把所有 PermissionDenied 都说成目录不可写。后续应检测 Low 完整性并给出明确启动方式，或提供显式正常权限/UAC 重启；不要把这类权限失败归为编码器或大图预算问题，也不要未经用户同意改为每次启动强制 UAC。
+
 ## v44 发布包高完整性重编、本机签名与 GitHub 资产替换（2026-12-17，当前）
 
 - [x] 回查发布链发现旧 v44 EXE、ZIP 与解压副本继承 Low 完整性标签且未签名；确认不是 101.9MP 大图修复回退。用 High Mandatory Level 管理员上下文 `cargo clean` 指定的 CLI/桌面包并离线 release 重编/重链，实际 71 秒完成；不是仅给旧 EXE 补签。应用源码、依赖、默认行为与 v44 标签不改。

@@ -1,4 +1,4 @@
-// Direct Intel VPL, Windows x64. Exclusive session, fresh codec per picture.
+// Direct Intel VPL, Windows x64. Exclusive borrowed session, fresh codec per picture.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -6,19 +6,22 @@
 #include <wrl/client.h>
 #include <vpl/mfxdispatcher.h>
 #include <vpl/mfxvideo.h>
+#include <vpl/mfxjpeg.h>
 #include "transcode.h"
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstdlib>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -74,6 +77,13 @@ struct Api : Module {
     VPL(MFXMemory_GetSurfaceForVPPOut);
 #undef VPL
 };
+
+// Every pooled session borrows this Api. Initialize it before registering idle
+// cleanup so the session is closed before its function pointers are destroyed.
+const Api& shared_api() {
+    static const Api api;
+    return api;
+}
 
 // Init-time extension buffers and their backing store must survive ENCODE_Close.
 struct QuantMap {
@@ -137,10 +147,63 @@ struct Session {
     }
 };
 
-// A single slot bounds idle driver resources. No lock spans a driver call.
-// On any exception the caller's unique_ptr destroys the entire session.
-std::atomic<Session*> idle{nullptr};
-void release_idle() noexcept { delete idle.exchange(nullptr); }
+// A bounded set of idle dispatcher/hardware sessions amortizes MFXCreateSession
+// when file workers run concurrently. Each borrower remains exclusive for its
+// whole driver operation; the mutex only protects moving ownership. No lock
+// spans a driver call. On any exception the caller destroys its entire session.
+constexpr size_t MAX_IDLE_SESSIONS = 4;
+struct IdlePool {
+    std::mutex mutex;
+    std::array<std::unique_ptr<Session>, MAX_IDLE_SESSIONS> slots{};
+};
+IdlePool& idle_pool() {
+    static IdlePool pool;
+    return pool;
+}
+
+void release_idle() noexcept {
+    try {
+        auto& pool = idle_pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        for (auto& slot : pool.slots) slot.reset();
+    } catch (...) {
+        // Destruction must stay non-throwing even if a driver reports a close failure.
+    }
+}
+
+std::unique_ptr<Session> acquire_session() {
+    const auto& api = shared_api();
+    {
+        auto& pool = idle_pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        for (auto slot = pool.slots.rbegin(); slot != pool.slots.rend(); ++slot) {
+            if (*slot) return std::move(*slot);
+        }
+    }
+    auto session = std::make_unique<Session>(api);
+    session->open();
+    return session;
+}
+
+void finish_session(std::unique_ptr<Session> session) {
+    // Called only after surfaces have been released. If closing any component
+    // fails, unique_ptr closes the entire session instead of publishing it.
+    session->finish();
+    // acquire_session initialized shared_api first. DLL hosts explicitly drain
+    // after joining workers; EXE cleanup runs before shared_api's destructor.
+    static const bool cache = reinterpret_cast<HMODULE>(&__ImageBase) != GetModuleHandleW(nullptr) ||
+                              std::atexit(release_idle) == 0;
+    if (cache) {
+        auto& pool = idle_pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        for (auto& slot : pool.slots) {
+            if (!slot) {
+                slot = std::move(session);
+                return;
+            }
+        }
+    }
+}
 
 bool matches(const mfxFrameInfo& info, const mfxFrameInfo& expected) {
     return info.CropW == expected.CropW && info.CropH == expected.CropH && !info.CropX && !info.CropY &&
@@ -687,17 +750,12 @@ int run(Mode mode, const Transcode* request, const unsigned char* input, size_t 
         if ((mode == Mode::Encode && input_len != raw) || (mode == Mode::Decode && capacity < raw))
             throw Failure{"invalid VPL raw buffer size"};
         auto p = params(t.src_hevc, width, height, t.depth, 64);
-        static const Api api;
         // Keep the bitstream and its storage alive through Close, even on timeout.
         std::vector<mfxU8> bytes;
         mfxBitstream bs{}, encoded{};
         encoded.Data = output;
         encoded.MaxLength = mfxU32(capacity);
-        std::unique_ptr<Session> session{idle.exchange(nullptr)};
-        if (!session) {
-            session = std::make_unique<Session>(api);
-            session->open();
-        }
+        auto session = acquire_session();
         size_t length;
         if (mode == Mode::Encode) {
             length = compress_image(*session, p, t, input, encoded, nullptr, nullptr, full_range);
@@ -725,11 +783,7 @@ int run(Mode mode, const Transcode* request, const unsigned char* input, size_t 
             }
         }
         // Surfaces are released before any component is closed.
-        session->finish();
-        // Register after Api to close the idle session before unloading libvpl.
-        static const bool cache = reinterpret_cast<HMODULE>(&__ImageBase) != GetModuleHandleW(nullptr) ||
-                                  std::atexit(release_idle) == 0;
-        if (cache) delete idle.exchange(session.release());
+        finish_session(std::move(session));
         *written = length;
         return 0;
     } catch (const Failure& e) {
@@ -1077,7 +1131,7 @@ int alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
     try {
         if (!report || !capacity || (hevc != 0 && hevc != 1) || (depth != 8 && depth != 10))
             throw Failure{"invalid_arguments"};
-        const Api api;
+        const auto& api = shared_api();
         // A missing diagnostic symbol must not affect ordinary encoder loading.
         const auto query = api.resolve<decltype(&::MFXVideoENCODE_Query)>("MFXVideoENCODE_Query");
         alpha_probe_case(api, query, hevc, depth, true, cases[0]);
@@ -1154,7 +1208,7 @@ int alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
 int probe(char* report, size_t capacity) noexcept {
     std::string text;
     try {
-        static const Api api;
+        const auto& api = shared_api();
         Session session(api);
         session.open();
         for (int depth : {8, 10})
@@ -1176,8 +1230,21 @@ int probe(char* report, size_t capacity) noexcept {
 }
 } // namespace
 
-// DLL hosts must drain the idle session after workers exit, before FreeLibrary.
+// DLL hosts must drain the idle sessions after workers exit, before FreeLibrary.
 extern "C" void imag2_vpl_release_idle() noexcept { release_idle(); }
+
+// Diagnostic-only observation for the bounded pool regression. Never changes
+// ownership or participates in production routing/measurement.
+extern "C" size_t imag2_vpl_idle_count() noexcept {
+    try {
+        auto& pool = idle_pool();
+        std::lock_guard<std::mutex> guard(pool.mutex);
+        return size_t(std::count_if(pool.slots.begin(), pool.slots.end(),
+                                    [](const auto& slot) { return slot != nullptr; }));
+    } catch (...) {
+        return 0;
+    }
+}
 
 extern "C" int imag2_vpl(int encode, int hevc, int width, int height, int depth, int quality, int speed,
                          int quantization,
@@ -1213,4 +1280,297 @@ extern "C" int imag2_vpl_probe(char* report, size_t capacity) noexcept {
 // infrastructure/argument/report failure. A 4096-byte report buffer suffices.
 extern "C" int imag2_vpl_alpha_probe(int hevc, int depth, char* report, size_t capacity) noexcept {
     return alpha_probe(hevc, depth, report, capacity);
+}
+
+// JPEG has full-range BT.601 NV12 samples. The caller performs RGB conversion;
+// the AV1/HEVC limited-range BT.709 path is deliberately not reused here.
+// Baseline interleaved 4:2:0, 8-bit only. Each call exclusively borrows a hardware
+// session; JPEG codec state is initialized and closed separately for every call.
+extern "C" int imag2_vpl_jpeg(int encode, int width, int height, int quality,
+                              const unsigned char* input, size_t input_len,
+                              unsigned char* output, size_t capacity, size_t* written,
+                              char* error, size_t error_cap) noexcept {
+    if (written) *written = 0;
+    if (error && error_cap) error[0] = 0;
+    try {
+        constexpr size_t max_bytes = size_t(512) * 1024 * 1024;
+        if ((encode != 0 && encode != 1) || width < 16 || height < 16 || width > 8192 || height > 8192 ||
+            ((width | height) & 1) || quality < 1 || quality > 100 || !input || !output || !written ||
+            !input_len || !capacity || input_len > max_bytes || capacity > max_bytes)
+            throw Failure{"invalid JPEG arguments"};
+        const size_t raw = size_t(width) * height * 3 / 2;
+        if ((encode && input_len != raw) || (!encode && capacity < raw))
+            throw Failure{"invalid JPEG NV12 buffer length"};
+        const auto& api = shared_api();
+        // Keep every driver-visible allocation alive until surfaces and codec
+        // state are destroyed, including any exception during synchronization.
+        std::vector<mfxU8> bytes;
+        mfxBitstream bs{};
+        auto session = acquire_session();
+        auto p = params(0, width, height, 8, 16);
+        p.mfx.CodecId = MFX_CODEC_JPEG;
+        p.mfx.CodecProfile = MFX_PROFILE_JPEG_BASELINE;
+        size_t length = 0;
+        if (encode) {
+            p.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
+            p.mfx.Interleaved = MFX_SCANTYPE_INTERLEAVED;
+            p.mfx.Quality = mfxU16(quality);
+            auto status = api.MFXVideoENCODE_Init(session->handle, &p);
+            session->encoding = status >= 0;
+            check(status, "JPEG MFXVideoENCODE_Init");
+            mfxVideoParam effective{};
+            check(api.MFXVideoENCODE_GetVideoParam(session->handle, &effective), "JPEG encoder GetVideoParam");
+            if (effective.mfx.CodecId != MFX_CODEC_JPEG ||
+                effective.mfx.CodecProfile != MFX_PROFILE_JPEG_BASELINE ||
+                effective.mfx.Interleaved != MFX_SCANTYPE_INTERLEAVED ||
+                effective.mfx.Quality != quality || !matches(effective.mfx.FrameInfo, p.mfx.FrameInfo))
+                throw Failure{"driver changed JPEG encoding parameters"};
+            Surface frame;
+            check(api.MFXMemory_GetSurfaceForEncode(session->handle, &frame.frame), "JPEG GetSurfaceForEncode");
+            frame.validate(p.mfx.FrameInfo);
+            frame.transfer(input, nullptr);
+            bs.Data = output;
+            bs.MaxLength = mfxU32(capacity);
+            mfxSyncPoint point{};
+            auto call = [&](mfxFrameSurface1* surface) {
+                return submit([&] { return api.MFXVideoENCODE_EncodeFrameAsync(session->handle, nullptr, surface, &bs, &point); });
+            };
+            status = call(frame.frame);
+            if (status == MFX_ERR_MORE_DATA) status = call(nullptr);
+            check(status, "JPEG EncodeFrameAsync");
+            session->sync(point);
+            if (bs.Data != output || bs.DataLength < 4 || bs.DataOffset > capacity ||
+                bs.DataLength > capacity - bs.DataOffset || output[bs.DataOffset] != 0xff ||
+                output[bs.DataOffset + 1] != 0xd8 || output[bs.DataOffset + bs.DataLength - 2] != 0xff ||
+                output[bs.DataOffset + bs.DataLength - 1] != 0xd9)
+                throw Failure{"invalid JPEG encoded bitstream"};
+            length = bs.DataLength;
+            if (bs.DataOffset) std::memmove(output, output + bs.DataOffset, length);
+        } else {
+            bytes.assign(input, input + input_len);
+            bs.Data = bytes.data();
+            bs.DataLength = bs.MaxLength = mfxU32(bytes.size());
+            bs.DataFlag = MFX_BITSTREAM_COMPLETE_FRAME;
+            p.mfx.FrameInfo = {};
+            check(api.MFXVideoDECODE_DecodeHeader(session->handle, &bs, &p), "JPEG DecodeHeader");
+            if (p.mfx.CodecProfile != MFX_PROFILE_JPEG_BASELINE ||
+                p.mfx.JPEGChromaFormat != MFX_CHROMAFORMAT_YUV420 ||
+                p.mfx.JPEGColorFormat != MFX_JPEG_COLORFORMAT_YCbCr ||
+                p.mfx.InterleavedDec != MFX_SCANTYPE_INTERLEAVED ||
+                p.mfx.FrameInfo.CropW != width || p.mfx.FrameInfo.CropH != height)
+                throw Failure{"JPEG requires baseline interleaved YCbCr 4:2:0 with matching dimensions"};
+            auto expected = params(0, width, height, 8, 16).mfx.FrameInfo;
+            // JPEG DecodeHeader can leave bit-depth fields zero (unspecified).
+            p.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
+            p.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+            p.mfx.FrameInfo.BitDepthLuma = p.mfx.FrameInfo.BitDepthChroma = 8;
+            p.mfx.FrameInfo.Shift = 0;
+            if (!matches(p.mfx.FrameInfo, expected)) throw Failure{"unexpected JPEG decoder layout"};
+            p.IOPattern = MFX_IOPATTERN_OUT_VIDEO_MEMORY;
+            auto status = api.MFXVideoDECODE_Init(session->handle, &p);
+            session->decoding = status >= 0;
+            check(status, "JPEG MFXVideoDECODE_Init");
+            Surface frame;
+            mfxSyncPoint point{};
+            auto call = [&](mfxBitstream* stream, Surface& target) {
+                point = nullptr;
+                return submit([&] { return api.MFXVideoDECODE_DecodeFrameAsync(session->handle, stream, nullptr, &target.frame, &point); });
+            };
+            status = call(&bs, frame);
+            // Match decompress_image's single-picture contract: the complete
+            // input must be consumed before draining a delayed first picture.
+            if (bs.DataLength) throw Failure{"unconsumed bytes after JPEG picture", status};
+            if (status == MFX_ERR_MORE_DATA) {
+                if (frame.frame || point) throw Failure{"unexpected JPEG output while requesting data", status};
+                status = call(nullptr, frame);
+            }
+            check(status, "JPEG DecodeFrameAsync");
+            session->sync(point);
+            frame.validate(expected);
+            Surface extra;
+            status = call(nullptr, extra);
+            // A second output is rejected, but its asynchronous work must finish
+            // before releasing the extra surface. Exceptions close the session
+            // to abort any task that could not be synchronized.
+            if (status >= 0) session->sync(point);
+            if (status != MFX_ERR_MORE_DATA || extra.frame || point)
+                throw Failure{"expected end of single JPEG picture", status};
+            frame.transfer(nullptr, output);
+            length = raw;
+        }
+        finish_session(std::move(session));
+        *written = length;
+        return 0;
+    } catch (const Failure& e) {
+        if (error && error_cap) std::snprintf(error, error_cap, "Intel JPEG %s (%d)", e.stage, e.code);
+    } catch (...) {
+        if (error && error_cap) std::snprintf(error, error_cap, "Intel JPEG internal error");
+    }
+    return 1;
+}
+
+// One Intel JPEG decode followed by one encode on a decoded or VPP-processed
+// D3D11 NV12 surface. The affine map and crop use the same verified orthogonal
+// table as HEIF transcodes, but retain JPEG's full-range BT.601 samples and do
+// not pass through RGB. Output size/quality validation remains here.
+int jpeg_transcode(const Transcode* transform, int quality,
+                   const unsigned char* input, size_t input_len,
+                   unsigned char* output, size_t capacity,
+                   unsigned char* reference, size_t reference_capacity,
+                   size_t* written, char* error, size_t error_cap) noexcept {
+    if (written) *written = 0;
+    if (error && error_cap) error[0] = 0;
+    try {
+        constexpr size_t max_bytes = size_t(512) * 1024 * 1024;
+        if (!transform) throw Failure{"invalid JPEG transcode arguments"};
+        const auto t = *transform;
+        const int width = t.width, height = t.height;
+        if (t.depth != 8 || t.src_hevc != 0 || t.dst_hevc != 0 || t.quantization != Standard ||
+            t.quality != quality) throw Failure{"invalid JPEG transcode transform"};
+        const size_t raw = (size_t(width) * height + ((size_t(width) + 1) & ~size_t(1)) * ((size_t(height) + 1) / 2));
+        const size_t out_raw = (size_t(t.out_w) * t.out_h + ((size_t(t.out_w) + 1) & ~size_t(1)) * ((size_t(t.out_h) + 1) / 2));
+        if (width < 16 || height < 16 || width > 8192 || height > 8192 ||
+            t.out_w < 16 || t.out_h < 16 || t.out_w > 8192 || t.out_h > 8192 ||
+            ((width | height | t.out_w | t.out_h) & 1) || quality < 1 || quality > 100 || !input || !output ||
+            !reference || reference_capacity != out_raw || !written || !input_len || !capacity ||
+            input_len > max_bytes || capacity > max_bytes || out_raw > max_bytes)
+            throw Failure{"invalid JPEG transcode arguments"};
+        validate_vpp_transform(t);
+        const bool identity = t.x == 0 && t.y == 0 && t.xx == 1 && t.yy == 1 &&
+                              t.xy == 0 && t.yx == 0 && t.out_w == width && t.out_h == height;
+        const auto& api = shared_api();
+        std::vector<mfxU8> bytes(input, input + input_len);
+        mfxBitstream source{};
+        source.Data = bytes.data();
+        source.DataLength = source.MaxLength = mfxU32(bytes.size());
+        source.DataFlag = MFX_BITSTREAM_COMPLETE_FRAME;
+        mfxBitstream encoded{};
+        encoded.Data = output;
+        encoded.MaxLength = mfxU32(capacity);
+        auto session = acquire_session();
+        size_t length = 0;
+        {
+            auto decoder = params(0, width, height, 8, 16);
+            decoder.mfx.CodecId = MFX_CODEC_JPEG;
+            decoder.mfx.CodecProfile = MFX_PROFILE_JPEG_BASELINE;
+            decoder.mfx.FrameInfo = {};
+            check(api.MFXVideoDECODE_DecodeHeader(session->handle, &source, &decoder), "JPEG DecodeHeader");
+            if (decoder.mfx.CodecId != MFX_CODEC_JPEG ||
+                decoder.mfx.CodecProfile != MFX_PROFILE_JPEG_BASELINE ||
+                decoder.mfx.JPEGChromaFormat != MFX_CHROMAFORMAT_YUV420 ||
+                decoder.mfx.JPEGColorFormat != MFX_JPEG_COLORFORMAT_YCbCr ||
+                decoder.mfx.InterleavedDec != MFX_SCANTYPE_INTERLEAVED ||
+                decoder.mfx.FrameInfo.CropW != width || decoder.mfx.FrameInfo.CropH != height)
+                throw Failure{"JPEG transcode requires baseline interleaved YCbCr 4:2:0 with matching dimensions"};
+            auto expected = params(0, width, height, 8, 16).mfx.FrameInfo;
+            decoder.mfx.FrameInfo.FourCC = MFX_FOURCC_NV12;
+            decoder.mfx.FrameInfo.ChromaFormat = MFX_CHROMAFORMAT_YUV420;
+            decoder.mfx.FrameInfo.BitDepthLuma = decoder.mfx.FrameInfo.BitDepthChroma = 8;
+            decoder.mfx.FrameInfo.Shift = 0;
+            if (!matches(decoder.mfx.FrameInfo, expected)) throw Failure{"unexpected JPEG decoder layout"};
+            decoder.IOPattern = MFX_IOPATTERN_OUT_VIDEO_MEMORY;
+            auto status = api.MFXVideoDECODE_Init(session->handle, &decoder);
+            session->decoding = status >= 0;
+            check(status, "JPEG transcode MFXVideoDECODE_Init");
+            Surface decoded;
+            mfxSyncPoint point{};
+            auto decode = [&](mfxBitstream* data, Surface& target) {
+                point = nullptr;
+                return submit([&] { return api.MFXVideoDECODE_DecodeFrameAsync(session->handle, data, nullptr, &target.frame, &point); });
+            };
+            status = decode(&source, decoded);
+            if (source.DataLength) throw Failure{"JPEG transcode left compressed input unconsumed", status};
+            if (status == MFX_ERR_MORE_DATA) {
+                if (decoded.frame || point) throw Failure{"JPEG transcode produced unexpected early frame", status};
+                status = decode(nullptr, decoded);
+            }
+            check(status, "JPEG transcode MFXVideoDECODE_DecodeFrameAsync");
+            session->sync(point);
+            decoded.validate(expected);
+            Surface extra;
+            status = decode(nullptr, extra);
+            if (status >= 0) session->sync(point);
+            if (status != MFX_ERR_MORE_DATA || extra.frame || point)
+                throw Failure{"JPEG transcode expected one picture only", status};
+
+            Surface oriented;
+            mfxFrameSurface1* final_frame = decoded.frame;
+            if (!identity) {
+                orient_surface(*session, decoded.frame, t, oriented);
+                final_frame = oriented.frame;
+            }
+            auto encoder = params(0, t.out_w, t.out_h, 8, 16);
+            encoder.mfx.CodecId = MFX_CODEC_JPEG;
+            encoder.mfx.CodecProfile = MFX_PROFILE_JPEG_BASELINE;
+            encoder.IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY;
+            encoder.mfx.Interleaved = MFX_SCANTYPE_INTERLEAVED;
+            encoder.mfx.Quality = mfxU16(quality);
+            encoder.mfx.FrameInfo.Width = final_frame->Info.Width;
+            encoder.mfx.FrameInfo.Height = final_frame->Info.Height;
+            status = api.MFXVideoENCODE_Init(session->handle, &encoder);
+            session->encoding = status >= 0;
+            check(status, "JPEG transcode MFXVideoENCODE_Init");
+            mfxVideoParam effective{};
+            check(api.MFXVideoENCODE_GetVideoParam(session->handle, &effective), "JPEG transcode encoder GetVideoParam");
+            if (effective.mfx.CodecId != MFX_CODEC_JPEG ||
+                effective.mfx.CodecProfile != MFX_PROFILE_JPEG_BASELINE ||
+                effective.mfx.Interleaved != MFX_SCANTYPE_INTERLEAVED ||
+                effective.mfx.Quality != quality || !matches(effective.mfx.FrameInfo, encoder.mfx.FrameInfo) ||
+                effective.mfx.FrameInfo.Width != encoder.mfx.FrameInfo.Width ||
+                effective.mfx.FrameInfo.Height != encoder.mfx.FrameInfo.Height)
+                throw Failure{"driver changed JPEG transcode encoding parameters"};
+            mfxSyncPoint encode_point{};
+            auto call = [&](mfxFrameSurface1* surface) {
+                return submit([&] { return api.MFXVideoENCODE_EncodeFrameAsync(session->handle, nullptr, surface, &encoded, &encode_point); });
+            };
+            status = call(final_frame);
+            if (status == MFX_ERR_MORE_DATA) status = call(nullptr);
+            check(status, "JPEG transcode MFXVideoENCODE_EncodeFrameAsync");
+            session->sync(encode_point);
+            if (encoded.Data != output || encoded.DataLength < 4 || encoded.DataOffset > capacity ||
+                encoded.DataLength > capacity - encoded.DataOffset || output[encoded.DataOffset] != 0xff ||
+                output[encoded.DataOffset + 1] != 0xd8 ||
+                output[encoded.DataOffset + encoded.DataLength - 2] != 0xff ||
+                output[encoded.DataOffset + encoded.DataLength - 1] != 0xd9)
+                throw Failure{"invalid JPEG transcoded bitstream"};
+            length = encoded.DataLength;
+            if (encoded.DataOffset) std::memmove(output, output + encoded.DataOffset, length);
+            // Return the decoder's visible NV12 samples after encoding. Rust
+            // unpacks these full-range BT.601 samples into the independent
+            // quality reference used by the ordinary Intel JPEG path too.
+            if (identity) decoded.transfer(nullptr, reference);
+            else oriented.transfer(nullptr, reference);
+        }
+        // The decoded and encoded surfaces are released before component close.
+        finish_session(std::move(session));
+        *written = length;
+        return 0;
+    } catch (const Failure& e) {
+        if (error && error_cap) std::snprintf(error, error_cap, "Intel JPEG transcode %s (%d)", e.stage, e.code);
+    } catch (...) {
+        if (error && error_cap) std::snprintf(error, error_cap, "Intel JPEG transcode internal error");
+    }
+    return 1;
+}
+
+// Preserve the original identity entry point. The region entry point receives
+// the same affine map as HEIF/VPP transcode and may rotate, mirror and crop the
+// decoded full-range BT.601 NV12 frame before the JPEG encoder consumes it.
+extern "C" int imag2_vpl_jpeg_transcode(int width, int height, int quality,
+                                        const unsigned char* input, size_t input_len,
+                                        unsigned char* output, size_t capacity,
+                                        unsigned char* reference, size_t reference_capacity,
+                                        size_t* written, char* error, size_t error_cap) noexcept {
+    const Transcode t{0, 0, width, height, 8, quality, 0, width, height, 0, 0, 1, 0, 0, 1, Standard};
+    return jpeg_transcode(&t, quality, input, input_len, output, capacity,
+                          reference, reference_capacity, written, error, error_cap);
+}
+
+extern "C" int imag2_vpl_jpeg_transcode_region(const Transcode* transform, int quality,
+                                               const unsigned char* input, size_t input_len,
+                                               unsigned char* output, size_t capacity,
+                                               unsigned char* reference, size_t reference_capacity,
+                                               size_t* written, char* error, size_t error_cap) noexcept {
+    return jpeg_transcode(transform, quality, input, input_len, output, capacity,
+                          reference, reference_capacity, written, error, error_cap);
 }

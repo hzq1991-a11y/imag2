@@ -8,7 +8,7 @@
 
 | 字段 | 取值 | 校验位置 |
 | --- | --- | --- |
-| `schema_version` | 当前 `3`，打开 v1、v2 时迁移 | `compile_workflow` |
+| `schema_version` | 当前 `4`，打开 v1、v2、v3 时迁移 | `compile_workflow` |
 | `name` | 任意文本 | — |
 | `nodes[].id` | 非空、无控制字符、全局唯一 | `compile_workflow` |
 | `nodes[].inputs` | 输入节点 ID 数组 | `compile_workflow` |
@@ -120,7 +120,7 @@ raster 与 libvips 共用有界提取器、临时容器写入器和独立回读�
 活动策略（`metadata != strip` 或 `color != unmanaged`）只对单文件 `jpegsave`、`pngsave`、`webpsave`、`tiffsave` 开放。输入必须是主 JPEG / PNG / WebP / 经典 TIFF 图像（单帧、无子 IFD）；显式 DNG 转换链（`dcrawload` + `CICP2scRGB` + `scRGB2sRGB`）仅在 `tag_srgb`、`metadata=strip` 下开放。编码目标必须能承载对应元数据；TIFF 还拒绝 `pyramid`、`subifd`、`bigtiff`、`properties=true`。其他原生输出、复杂 TIFF 选项或未经校验的动作返回 `unsupported_policy`。
 
 `color != unmanaged` 时只放行不改变工作色空间的原生动作（几何缩放、旋转、裁切、反相、gamma、线性调色、模糊、卷积和直方图均衡等）；`colourspace`、band 提取、生成器、频域与统计动作需改用 `unmanaged`。`preserve_icc` 保留原始 profile 字节并核验输出通道；`tag_srgb` 只接受无 profile 输入，嵌入标准 sRGB profile，要求最终为未编码 RGB/RGB16，不改样本或位深（显式 DNG 链额外放行 `CICP2scRGB`、`scRGB2sRGB`）；`convert_srgb` 在动作前转换到 sRGB，动作后补足 sRGB 通道并绑定对应 profile。无 profile 的输入按 sRGB 解释，只有 `tag_srgb` 或 `convert_srgb` 才附加 sRGB profile。
-- `SCHEMA_VERSION` 已升到 2（新增普通 `jxl` 编码器），v1 预设由 `load_workflow` 显式迁移；迁移只改版本号，未知字段/未来版本继续拒绝。
+- 历史 schema 2 新增普通 `jxl` 编码器；当前 schema 4，v1–v3 预设由 `load_workflow` 显式迁移，未知字段/未来版本继续拒绝。
 
 ## 5. 后端选择
 
@@ -129,6 +129,28 @@ raster 与 libvips 共用有界提取器、临时容器写入器和独立回读�
 - `auto`：按注册顺序（jxl → vips → raster）尝试 `supports`，第一个通过者执行；选定后不因运行时错误切换后端。
 - 显式后端：只有该后端的 `supports` 通过才执行，否则规划即失败。
 - HEIF 路径按目标格式、否则按源格式路由：`auto` / `nvidia` 选 NVIDIA，`intel` 选 oneVPL 硬件实现。无设备或实测失败时不回退。见 [SDK 直连](GPU-DIRECT.md)。
+
+v34允许HEIF硬解→普通像素JXL、显式libvips saver软件编码，仍用`backend=nvidia|intel`；Auto的显式Vips saver保留原软件路线。JXL仅Strip且不支持TagSrgb，HEIF RGB ICC可保留或转换；像素在主机内存交接，10位源在此路线为RGBA8。无损JXL保证的是处理后8位像素，含隐藏RGB；WebP需要隐藏RGB逐值保留时用`webpsave(lossless=true, exact=true)`。快速预览跳过目标编码库/编码预算，精确预览执行真实导出。显式loader仍不能替换专用源解码器。详细矩阵见 [SDK直连](GPU-DIRECT.md)。
+
+v36新增显式 `backend=nvidia` 的 NVIDIA JPEG Hybrid（CUDA+CPU）解码后端，报告 ID 为 `nvidia-jpeg`；v38 起受支持源扩展名为 `.jpg`/`.jpeg`/`.jpe`/`.jif`/`.jfi`/`.jfif`（大小写不敏感），扩展名只决定路由，内容仍须通过严格签名与 profile 校验。它只提供解码，可输出 PNG/TIFF/WebP 无损/普通像素 JXL/显式 libvips saver，或在硬解后由 libvips 软件重编码 JPEG；报告 `verification.method` 会同时标明 NVIDIA Hybrid 解码和 `libvips software JPEG encode`。与 Intel JPEG 相同，只接受 `metadata=strip`、`color=unmanaged`、无显式加载器、单图 baseline 8 位 YCbCr 4:2:0 单交错 scan、输入宽高 16–8192 偶数；progressive、灰度、CMYK/YCCK、4:4:4、MPO、多图、奇数/高位深输入拒绝，不回退。软件 JPEG 输出可经过旋转/裁剪形成奇数尺寸。普通 PNG 像素输入配 JPEG 目标并显式选 `nvidia` 没有 NVIDIA 编码路径，会预检拒绝；纯软件编码请用 `auto` 或 `vips`。普通 Auto JPEG 路由不变，不自动启用该混合路径。
+
+### v33 显式 Intel JPEG（开发中）
+
+`intel-jpeg` 是运行时后端 ID，工作流仍用 `backend=intel`，没有新增 `backend` 枚举。用 [intel-jpeg 示例](../examples/intel-jpeg.json)可把普通像素输入硬编为 JPEG；合规 JPEG 源也会硬解后硬编。要硬解 JPEG 至 PNG，可把示例的 `encoder` 换为 `{"format":"png","compression":"fast"}`；TIFF 用 `{"format":"tiff"}`，WebP 无损用 `{"format":"webp_lossless"}`。这三类输出的编码和像素操作仍由 libvips 完成。
+
+v39 起，符合身份子集的 Intel JPEG→JPEG 在 GPU 的 D3D11 NV12 解码表面上直接调用同会话 JPEG 硬编；v41 将直传范围扩展到**全部 EXIF 方向和偶数对齐的正交裁剪、90° 旋转、翻转**。EXIF 方向先于用户 `operations`；同会话 oneVPL VPP 完成非恒等几何后直接硬编，要求最终尺寸与既有 libvips 计划一致，不需要先解包到 CPU RGB 再重传 NV12。缩放、调色、非正交或未通过偶对齐准入的操作以及其他目标/源继续使用原有硬解/RGB/软件输出路线；这不是独立 decoder/encoder 偏好，显式 Intel 驱动失败不静默转软件。路线仍只接受既有严格 baseline420 8 位偶数尺寸及 `metadata=strip`、`color=unmanaged`，`quality` 与背景参数含义不变。编码后才取回实际送入编码器的原始或 VPP 处理后的最终 NV12 作质量参考并完整重开输出 JPEG，因此不是零回读；带几何的输出像素/字节与旧 CPU 往返路线有意不同。报告 `verification.method` 会明确写 `direct D3D11 NV12 surface`（非恒等几何另写 `cropped/rotated/mirrored by oneVPL VPP`），并以 `NV12 unpacked in Rust` 标记参考来源；`intel-jpeg` 版本为 v4。
+
+v34另允许JPEG硬解→`{"format":"jxl","quality":90,"lossless":true,"effort":3}`，或显式`{"format":"vips","name":"webpsave","args":{"lossless":"true","exact":"true"}}`等软件输出。JPEG源仍须采用受支持的JPEG扩展名（v38统一为`.jpg`/`.jpeg`/`.jpe`/`.jif`/`.jfi`/`.jfif`）才选这些硬解路由；Strip+Unmanaged及输入限制继续生效。
+
+JPEG → PNG/TIFF/WebP 无损要求源扩展名属于 v38 的受支持 JPEG 别名集合才选择该硬解路由。转 JPEG 时另按内容签名检查：改名 JPEG（包括 `.png`、`.bin` 或无扩展名）仍走严格 JPEG 解析与硬解，改名 HEIF/JXL 拒绝；普通无扩展名 PNG 可作为像素输入。桌面目录导入与 raster 软件入口也接受同一别名集合；未知或可执行伪扩展不会因此获准。
+
+仅允许 `metadata=strip` + `color=unmanaged`，无显式 libvips 加载器。JPEG `quality=1..100` 和显式 `background` RGB 参数沿用普通 JPEG 语义。JPEG 输入须为 baseline 8 位 YCbCr 4:2:0、单图、单交错 scan；输入及 JPEG 输出宽高均限 16–8192 的偶数且受驱动限制。progressive、灰度、CMYK/YCCK、4:4:4/其他采样、MPO、多图、奇数尺寸和高位深 JPEG 明确拒绝，不做软件回退。HEIF 源 → JPEG 优先已有 HEIF 硬解 + 软件 JPEG 路径，严格JPEG↔JXL重构保留独立路径；默认 `auto` 的普通软件 JPEG 保持原有广泛支持。
+
+需要主机 RGB8 的普通路线在 CPU 执行 full-range BT.601 NV12 转换；v34 起复用独占 oneVPL 硬件会话，每图仍独立 Init/Sync/drain/Close 组件。v41 的原生直传子集由 oneVPL VPP 在显存完成正交几何与裁剪，编码前无需解包、打包或重上传，但未覆盖缩放/调色、其他厂商或其他目标。本机 API 2.17、驱动 32.0.101.9175 完成真实硬件试跑；v41 release 对 2K/5K 真实照片的显式 Intel 几何路径实测执行和改善 `1.044–1.612×`，完整墙钟混合，普通 Auto JPEG 继续软件路线，不把显式选择或单一照片收益当成默认更优。普通 `doctor` 不主动探测 GPU，`doctor --gpu` 独立报告 `intel-jpeg` encode/decode。完整边界、官方依据及探测范围见 [SDK 直连](GPU-DIRECT.md) 和 [基准](BENCHMARKS.md)。
+
+v35的JPEG颜色转换遵守`--backend-threads`：按偶数行带拆分，调用线程计入总数，上限64，并受图像行数及每worker至少512Ki像素限制；小于1Mi像素维持串行。不新增整图中间缓存，保留行级取消和原整数取整。该参数是每任务转换worker上限，不保证每次都启满或端到端更快。v36起同一转换供 NVIDIA JPEG Hybrid 的 `NV12→RGB8` 使用；v37已另复用有界 primary context，v38 的 Intel 热执行收益不能归给该转换，Auto软件仍更快。
+
+v42 对同一 full-range BT.601 JPEG 色彩桥的 RGB→NV12 与 NV12→RGB 启用运行时 AVX2 加速，输出与冻结标量逐字节相同；不新增用户参数，没有 AVX2 的 CPU 或非 x86_64 自动走标量，`--backend-threads` 的行带/线程上限与取消继续生效。纯转换在 2K/5K 默认两线程为 1.43–2.07×，但完整任务还含原生编解码/输出编码/验证，实测显式路径墙钟仅小幅改善；它不改变 HEIF/AVIF limited BT.709 GPU 路线，也不表示色彩转换已移到 GPU。范围、数据和复跑见 [基准](BENCHMARKS.md)。
 
 ## 6. 调度与批量
 
@@ -175,13 +197,15 @@ raster 与 libvips 共用有界提取器、临时容器写入器和独立回读�
 
 类别在错误产生处显式赋值，不解析 message。自动匹配仍按 jxl → vips → raster 选第一个支持者；全部拒绝时，后端不可用 < 格式不支持 < 操作不支持 < 策略不支持 < 其他具体错误，保留全部后端原因。显式后端不匹配只能返回 backend_unavailable。自动 JPEG↔JXL 严格重构会优先保留专用 jxl 后端拒绝码，避免缺 DLL 的 backend_unavailable 被无关像素后端的格式/策略拒绝覆盖。执行阶段不切换后端。
 
-旧报告 code 迁移映射：`invalid` → `invalid_request`、`unavailable` → `backend_unavailable`、`processing` → `processing_failed`；`io`/`json`/`cancelled`/`backend_panic`/`collision_skip` 名称保持。原来的粗分类现在可能细化为表中其他 code，旧报告无法仅凭文字可靠补分类。报告原有 code/message 形状不变，工作流序列化形状不变，因此预设 `schema_version` 仍为 1；未来工作流新增字段/变体按 M2-09 迁移。
+旧报告 code 迁移映射：`invalid` → `invalid_request`、`unavailable` → `backend_unavailable`、`processing` → `processing_failed`；`io`/`json`/`cancelled`/`backend_panic`/`collision_skip` 名称保持。原来的粗分类现在可能细化为表中其他 code，旧报告无法仅凭文字可靠补分类。报告原有 code/message 形状不变；错误码细分本身不改变工作流 schema，当前预设版本仍以 §1 的 schema 4 为准，旧版本显式迁移。
 
 ## 9. NVIDIA / Intel AVIF 与 HEIC 硬件编解码
 
 v18 在 schema 3 的 AVIF 和 HEIC 编码器中都支持可选 `quantization`，覆盖原生 NVIDIA 与 Intel。缺省或 `standard` 表示标准，保存时省略；`iq` 和 `iq_plus` 为非标准模式。NVIDIA 的 IQ 开启空间 AQ 4，IQ+ 使用分区 Delta QP 图；Intel 的 HEVC 使用 4×4 ROI Delta QP 图，AV1 使用 64×64 七档分段量化。HEVC 与 AV1 的块大小、强度分别实现，不把 AV1 的 64×64 图套到 HEVC。非标准模式需选到原生后端：`auto` 或 `nvidia` 在设置 `IMAG2_FFMPEG` 时预检拒绝，显式 `intel` 不受该变量影响。量化与 `chroma=cs420`/`cs420_hq` 独立，显存 YUV 直通也会应用量化；默认标准模式保持旧工作流行为。[v17 的 NVIDIA AVIF IQ+ 示例](../examples/nvidia-avif-iq-plus.json) 仍可使用，HEIC/Intel 可复用现有示例并添加 `"quantization": "iq"` 或 `"iq_plus"`。
 
 `imag2 doctor --gpu` 按厂商、格式、位深和方向独立实测 NVENC/NVDEC 与 oneVPL 硬件会话。`encoder.format` 可选 `avif` 或 `heic`，使用 `bit_depth=8` 或 `10`、`chroma=cs420`（标准）或 `chroma=cs420_hq`（高质量），桌面默认 8 位标准。高质量档用于 RGB8 转 YUV，直接传递已有 YUV 表面时跳过重采样。请使用精确导出预览查看效果。HEIC 支持本项目规范双 item 透明输出：主图与全范围独立 HEVC Alpha 分别硬件编码，Alpha 固定 Q100/standard、4:2:0、straight，有损误差单独报告并由 libheif 完整回读；AVIF 在动作执行后仍须无 Alpha，不提供硬件主图 + 软件 Alpha 混合模式。透明源图也可先用 libvips `flatten` 合并背景并移除 Alpha（或 `extract_band` 去除 Alpha），预检接受可能移除 Alpha 的动作，执行期在编码前核对最终帧；AVIF 保留 Alpha 明确拒绝。输出宽高均为 256–8192 的偶数。普通元数据支持 `strip`、`preserve` 与受限 `remove_gps`（EXIF/XMP 独立读回；无 XMP/IPTC/Photoshop 才可使用 RemoveGps），色彩支持 `unmanaged`、`preserve_icc`（RGB ICC 逐字节核验）与 `convert_srgb`（libvips/LCMS）；第三方 HEIC 源仍只允许 Strip 输出元数据，其受限 RGB ICC 可保留或转换（第三方 AVIF 带 ICC 仍不支持）。SDK 转码在源和目标位深相同、源宽高为偶数、nclx 1/13/1 limited、无显式色度位置时，可在设备内传递 NV12/P010；`convert_srgb` 遇到源 ICC 时不走像素不变的直通。两家均支持整帧和连续裁剪，每步裁剪的 x、y、宽、高都须为偶数。合成变换含 90/180/270 度旋转、水平或垂直翻转与对齐裁剪时，NVIDIA 用 CUDA 内核，Intel 用同一会话内的 VPP。报告 `verification.method` 会标出 `direct NV12` 或 `direct P010`，以及 `CUDA device memory`、`D3D11 device memory` 或 `D3D11 device memory, VPP geometry`，并标出 IQ/IQ+ 方式及元数据/ICC 核验结果。缩放、调色、跨位深等仍走 RGB8，大图转换并行度受 `backend_threads` 限制。输入限制见 [AVIF 验收](GPU-AVIF.md)、[HEIC 验收](GPU-HEIC.md) 与 [HEIF 输入](HEIF-INPUT.md)。默认 NVIDIA 直连驱动 API；显式 `IMAG2_FFMPEG` 选择兼容桥。Intel 使用系统 oneVPL，显式选 `backend=intel`。质量映射、SDK 版本、取消边界与实测见 [SDK 直连](GPU-DIRECT.md)。当前工作流使用 schema 4，`cs420_hq` 需要 v16 或更新版本，HEIC/Intel 量化与硬件元数据/ICC 需要 v18 或更新版本。
+
+v33 为本项目 canonical 双 item HEIC 加入 NVDEC/oneVPL 8/10 位双图硬解：主图 limited BT.709，辅助图 full-range Y → straight Alpha，10 位 Alpha 转 RGBA8 截位与独立 libheif 一致。第三方任意 Alpha 布局和 AVIF Alpha 仍拒绝；显式 FFmpeg Alpha 兼容路径继续 CPU 回读。2048×1152 的 release 四组对照中，CPU/硬解中位耗时比为 1.26–2.61，仅限本机此样本；使用 `cargo test --release`，报告 `build_profile=release`，后端 2 线程、2048 MiB、每个解码器预热 1 次后在本机热进程测 3 轮，含文件读取与 CPU 转换，排除预检、探测、输出编码及验证。此前 debug 的 Rust 转换未优化，保留为历史，不代表发布性能。带 Alpha 的设备内直通不在此能力内。数据与准入见 [Alpha 文档](GPU-ALPHA.md)。
 
 ## 10. 预览与缩略图（M3-01/02）
 

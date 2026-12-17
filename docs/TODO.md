@@ -1,5 +1,115 @@
 # imag2 TODO
 
+## v42 发布 · Windows x64 便携包与 GitHub 源同步（2026-12-17）
+
+- [x] 确认今日有益源码/测试/示例/脚本与 v33–v42 验收一致并落盘；v43 Wuffs 候选在忽略的 `out/` 归档、不进入提交/发布。无新生产依赖，公开版本定为 v42，保留 v42 的严格准入、Auto 与质量语义。
+- [x] 完成最终 release CLI/桌面构建与回归，生成 `out/release-v42/imag2-v42-windows-x64.zip`（35,545,112 B，171 条目，SHA-256 `4a68ef4243b9ba32b644ca38a4fe37d28638afe21f6a77077745966b0af82129`）。发布说明补全 v34–v43 边界，便携包新增 `examples/nvidia-jpeg.json`；打包器 5 项测试通过。
+- [x] 独立解压验包：最终 EXE 与包内字节相同，`doctor` 识别 libvips 8.19.0、libjxl 0.13.0，软件 sRGB 转换成功，NVIDIA/Intel HEIC Alpha 编解码与透明通道检查通过，桌面存活 5 秒；[报告](../out/release-v42-verify/verification.json)。源码与资产发布到 [v42 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v42) 及 `main`，提交/在线资产摘要见[交接](../HANDOFF.md)。
+- [ ] 后续仍按 HANDOFF 的未完成边界推进：GPU surface 内的跨格式颜色转换、独立 decoder/encoder/跨厂商组合、GPU 缩放/高位深中间帧等均未因本次发布变成已实现；Wuffs v0.3.6 无 PNG 编码器的负结果仍有效。
+
+## v43 未合入实验 · google/wuffs PNG 输入解码候选（2026-12-17）
+
+- [x] 核对 Wuffs stable v0.3.6（commit `b69ebf4606d8dbf2a67accf6ca2ce88434c5062a`）：是内存安全的解码库，可增加 PNG 等输入解码选项，**没有 PNG 编码器**；不能用它直接替代当前较慢的 PNG 写出编码，也不是 libvips 既有支持以外的必需格式能力。没有新生产依赖/路由/schema，未开子智能体。
+- [x] 冻结 v42 源码/CLI 到 `out/v43-base/`，实现仅影响主执行路径常规 RGB/RGBA PNG 输入的原型：Wuffs 解码后经 libvips memory import 交现有输出/独立回读，其余回到 libvips。修正导入图的分辨率元数据后，有效 release 对照输出逐字节等于基线；初始 `pHYs` 不一致的报告只留作历史、不采用。
+- [x] 五份聚焦 release 探针共 172 个基线与候选任务，全部成功、逐样本输出哈希一致；所有实际走 Wuffs 的 PNG 输入均回退：默认 PNG→PNG 2K/5K +2.4%/+3.9%，fast +4.3%/+6.1%，fast 截图约 +21%–41%，RGBA/高细节大图约 +2%–5%。单线程 fast 也慢；未走 Wuffs 的 JPEG→PNG 约 ±0.5% 只是噪声。证据与范围见[基准](BENCHMARKS.md)和[归档说明](../out/v43-wuffs-negative-experiment/README.md)。不以“字节一致”或单看 Wuffs 解码器计时替代端到端收益。
+- [x] 结论：**候选不合入**；保留的 Wuffs 源码/许可证、C++、Rust FFI、构造与探针仅在 `out/v43-wuffs-negative-experiment/`，已从生产源码与依赖移除。`crates/` 与 v42 冻结基线逐字节比较 0 差异。候选与被测原始数据属于历史，不是最终程序。
+- [ ] 若以后专攻 PNG 写出（比解码/交接更可能占据慢路径），应另选有独立 release 端到端证据、许可证与压缩/元数据/Gamma/ICC/验证契约的编码器进行同料测试；Wuffs v0.3.6 本身没有此能力。本次未改默认或显式路由，也不声称 Wuffs 在所有平台/语料上都更慢；任何新路线仍不得跳过现有独立回读。
+
+## v42 本机验收 · JPEG 全范围 BT.601 色彩交接 AVX2 位精确加速（2026-12-17）
+
+- [x] 复核 v41 后剩余成本：显式 Intel JPEG→JPEG 正交直传仍是 GPU surface，但 NVIDIA Hybrid/软件输出和 Intel 非直传路线必经全范围 BT.601 NV12↔RGB8 CPU 转换；v37 阶段中 5K 的 NV12→RGB 约27 ms。未改路由/质量/ABI，无新依赖，选择用运行时 AVX2 加速这段共同瓶颈，不把 CPU 优化冒充 GPU shader 或新格式支持。
+- [x] `hardware/jpeg_native/color.rs` 为 `pack`、`unpack` 增加 x86_64 AVX2 目标特性函数和 `is_x86_feature_detected!("avx2")` 分派；整数系数、舍入、钳位与原标量一致，非 AVX2/非 x86_64 保持标量。取消仍按行/带检查，线程划分和内存预算不变；仅测试用 `IMAG2_JPEG_COLOR_FORCE_SCALAR=1` 可做同二进制对照，不在生产路径。
+- [x] 冻结标量/任意 NV12 的边界、随机与多线程逐字节测试通过（含16×16、18×22、1030×1034、2050×1026）；fmt、严格全工作区 Clippy、全工作区 `--include-ignored --test-threads=1` 全部通过（0 failed / 0 ignored）。最终 CLI SHA-256 `94a1b1b404cedf4cb37fb594b4314d80361241074e4664fde316d5e3a26e1d64`，desktop `925359c14ac8acd238aacc9cbf075872dc5932701017b4919e60e65aa15619e8`，均来自最终 release。
+- [x] [标量报告](../out/v42-jpeg-color-scalar-final.json) 与 [AVX2 报告](../out/v42-jpeg-color-avx2-final.json) 来自同一最终 release 单元测试二进制、交替热轮且输出逐字节一致：5K 单线程 RGB→NV12 `24.366→14.946 ms`（1.63×）、NV12→RGB `41.938→15.501 ms`（2.71×）；5K 两线程 `14.845→9.252 ms`（1.60×）、`25.897→12.661 ms`（2.05×）；2K 两线程为1.43×/2.07×。更多线程受内存带宽/调度影响，增益较低；只证明所列纯转换范围。
+- [x] 最终 [端到端五轮报告](../out/v42-jpeg-production-release-5rounds/results.json)：真实三照片、2K/5K、PNG/Q88、1/2 worker、5轮，NVIDIA/Intel/Auto 共 **1200/1200** 成功，新老 NVIDIA/Intel 输出分别逐字节相同、输入/EXE未变。显式 NVIDIA 八组墙钟1.0094–1.0928×、Intel八组1.0028–1.0542×，多数但非全部执行中位数略升；5K JPEG 的 NVIDIA w1/w2墙钟1.057×/1.093×、Intel w1/w2 1.042×/1.054×。PNG 多数仅0–2%，不能把纯转换倍率当整任务收益；同轮 Auto 软件八组墙钟仍更快，默认不变。首跑三轮诊断虽720/720成功，但偶发主机停顿；正式只用更稳定的五轮复验。
+- [ ] 当前仅优化 CPU 色彩桥；下一步要减少 AVIF/HEVC 等跨范围/格式的硬件路线成本，仍需把解码显存帧上的范围/矩阵/采样直接交目标编码器并单独立颜色契约。GPU缩放、高位深中间帧、独立 decoder/encoder偏好、NVIDIA→Intel等跨厂商组合仍未实现；不要重复已被 v40 否定的“仅把 JPEG 换成硬解再走 CPU RGB”。
+
+## v41 本机验收 · Intel JPEG EXIF/正交操作 oneVPL VPP 直传（2026-12-17）
+
+- [x] 核对 v39/v40 能力矩阵：显式 Intel JPEG→JPEG 仅身份像素在 GPU 上零复制，带 EXIF 方向或裁剪/旋转/翻转仍经 CPU RGB；NVIDIA JPEG 无对应硬编，硬解后软件编码正常；v40 的 AVIF/HEIC 负结果不重开。冻结基线在 `out/v41-base/`，无新依赖/schema，Auto 与质量参数不变。
+- [x] 为显式 Intel、合规 JPEG→JPEG 增加同一 oneVPL 会话内的 D3D11 VPP 几何路径：EXIF 方向先于显式操作，仅正交旋转/镜像和偶对齐裁剪可留在显存，要求与现有最终几何一致；缩放、调色、其他目标/厂商仍走原路线，显式失败不回退。编码直接消费原始或 VPP 处理后的 NV12 surface；编码后回读对应最终帧作独立质量参考，并非零回读/纯硬件吞吐声明。原身份入口与行为保留，版本升为 v4。
+- [x] 实机覆盖全部 8 种 EXIF 方向、纯裁剪、组合旋转/翻转/裁剪、输出尺寸/MAE、直传标记、源不变以及含灰度操作的旧 RGB 回退；原生/单测及全工作区含 ignored 串行测试通过，0 failed / 0 ignored。严格 Clippy、fmt 通过；最终 release CLI SHA-256 `d18bbf3fef4bc1ade0c6ebdae81281a7f7ff426ba13305f7250d6417a350830d`，desktop `615aac752391a73226f3c11b5d8524f1e73881cdb332e245117e6cd41296867f`。
+- [x] [最终 release 报告](../out/v41-intel-jpeg-vpp-release-final/results.json)（2K/5K 三照片准备语料、恒等/EXIF6/EXIF6+裁剪旋转翻转、1/2 worker、三轮）432/432 成功，输入与 EXE 哈希稳定，各构建跨轮字节稳定，恒等旧新字节相同。八个带几何组执行和改善 1.044–1.612×；完整墙钟七组 1.036–1.376×，余下一组 2K 双 worker 组合为 0.988×，须保留混合结论。5K 四组墙钟 1.237–1.376×、执行和 1.384–1.612×；恒等未改路径为噪声。小尺寸/多 worker 不承诺普遍收益，普通 Auto 仍按软件。复跑脚本见 `scripts/intel_jpeg_vpp_benchmark.py`；非最终二进制的首跑仅留历史。
+- [ ] 后续真正可能减少 AVIF/HEVC 转换瓶颈的是把解码 surface 上的范围/矩阵/采样在显存中转换后直接交给目标硬编，先建立颜色、格式与独立质量契约；仅把 JPEG 换成硬件解码再回 RGB 已被 v40 否定。GPU 缩放、高位深中间帧、独立 decoder/encoder 偏好、NVIDIA→Intel 等跨厂商组合仍未实现；不要按线程数继续盲扩会话或把新直传说成超过 Auto。
+
+## v40 未合入实验 · JPEG 硬件解码接 AVIF/HEIC 硬编（2026-12-17）
+
+- [x] 在不改 schema/依赖的前提下实现候选：同厂商硬件 JPEG 解码严格 baseline420 且无显式软件 loader 的源到 RGB，再交给既有 AVIF/HEIC 硬编；覆盖 EXIF、ICC/Strip、内存、取消、无覆盖与原生失败。`cargo fmt`、严格 Clippy、默认工作区和专项 ignored 测试通过（候选源码归档于 `out/v40-negative-experiment/`）。
+- [x] release 三照片 ×2K/5K ×AVIF/HEIC ×1/2 worker ×NVIDIA/Intel ×3轮，对冻结 v39 共 **576/576** 成功；16组中15组墙钟更慢，总倍率 `0.847–1.126×`，只有5K Intel HEIC双worker `1.126×`，热执行总 `0.859–1.057×`。所有AVIF颜色门禁通过；[哈希修正审计](out/v40-jpeg-hw-release/stability-corrected.json)确认各构建三轮自身字节稳定；原始报告内嵌的错误字段由该文件 supersede。数据和范围见[基准](BENCHMARKS.md)。
+- [x] 结论：仅把解码调用换成硬件、随后仍走 CPU RGB→limited BT.709，收益不足且覆盖了原有较快路线；**实验不采用，恢复 v39 五个源码/测试为逐字节同基线**，未加新依赖/ABI/schema/行为变化。未开子智能体，未打包或发布。
+- [x] 恢复后强制重编译最终 release；fmt、严格工作区 Clippy、重编译后的全工作区 `--all-targets -- --include-ignored --test-threads=1` 全部通过、0 failed / 0 ignored；最终 CLI SHA-256 `506129e768103b60d8a54f1540b4a5b7ac6674e2658d19f19cc9593662d95ea1`、desktop `5fc0bba1483a90d95b4fe5e8363fe756898e8016129abf430d6d6b8c1cb6b0ab`。本轮说明文档卫生复检通过，详见[交接](../HANDOFF.md)。
+- [ ] 若继续这条方向，必须直接利用解码器的显存 surface，在 GPU 完成范围/矩阵/采样转换再送入 AVIF/HEVC 编码器并验证颜色与预算；仅共享 Rust 对象或增加一次硬件解码不会奏效。先把“同厂商”与“无主机往返”分开证明，再考虑 opt-in，不据单独正向子组改默认。
+
+## v39 本机验收 · Intel JPEG D3D11 NV12 直传同会话硬编（2026-12-17）
+
+- [x] 对显式 Intel、JPEG 源与目标、`operations=[]`、EXIF `Orientation::NoTransforms` 的身份像素子集，把 oneVPL 解码得到的 D3D11 NV12 surface 直接送入**同一会话**的 JPEG 硬编，省去编码前 RGB 解包、NV12 打包与上传。其他方向、目标、操作和方向标签仍走 v38 RGB 路线；显式硬件失败不回退，Auto/质量/压缩参数不改，`intel-jpeg` 版本串升为 v3。
+- [x] 原生 `imag2_vpl_jpeg_transcode` 严格解码并核对只产生一帧，同会话编码同步、校验 JPEG 起止及输出偏移，再返回原始解码 NV12 作参考；任何失败销毁整个独占会话，成功关闭组件后才归还。Rust 有界未初始化缓冲接收 JPEG+NV12、校验写入长度，以 `image` 完整重开输出并用 full601 `color::unpack` 解出硬件解码参考 RGB 后全图比较；报告注明直传、无编码前主机往返、参考来自 Rust 解包的原始硬件 NV12。
+- [x] ignored 实机测试覆盖直属原生直传、512×320 与真实照片路径、EXIF 方向6必须回退 RGB、尺寸/质量、重复输出字节稳定、失败后下一次仍正确；[应用集成](../crates/imag2-app/tests/intel_jpeg.rs)与[原生会话回归](../crates/imag2-adapters/src/hardware/jpeg_session_tests.rs)覆盖并纳入全工作区含 ignored 串行测试。实际报告路由与方法串已核对。
+- [x] [最终 release 720 项报告](../out/v39-direct-benchmark-final/results.json)：720/720 成功、语料及 EXE 哈希前后未变、两个构建各自跨轮逐字节稳定；Intel 旧/新输出有意不同（`intel_baseline_current_byte_equal=false`），脚本新增显式 `--allow-intel-byte-change` 才能放过，默认严格校验不变。四组 Intel JPEG 热执行中位数下降 17.6–27.0%，完整墙钟改善 1.021–1.212×（5K 两组 1.163–1.212×；2K 双 worker 2.1% 接近噪声）；未改 PNG 路径约在噪声内，NVIDIA 两版墙钟也见最高约5.4%波动，不能宣称 PNG 收益。Pillow 相对软件源解码的 RGB MAE 均值从0.04024–0.05909降至0.00902–0.01048、最大从0.07192–0.11616降至0.01161–0.01569；只是保真/颜色检查，不等同等码率或主观画质。Auto 软件在这八组完整墙钟仍全部更快，因此普通 Auto 继续软件。
+- [x] `cargo fmt --all --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`、`cargo test --offline --workspace --all-targets --quiet -- --include-ignored --test-threads=1` 全部通过，0 failed / 0 ignored。最终 `cargo build --offline --release -p imag2-cli -p imag2-desktop` 成功；最终 CLI 9,126,400 B、SHA-256 `24583fe251df48fd29942b94e6d51343b841201dc7114afab5004f31aa42c6e2`，桌面 31,814,144 B、SHA-256 `28d7176927c0d9cadc2b58db55b393513b673eb0f738abd0fa00acb613431274`。非最终 CLI 的完整试跑 `out/v39-direct-benchmark-v2` 留作历史，不计正式结果；最终基准报告绑定上述 CLI 哈希。未打包、推送或发布，公开 Release 仍 v32。
+- [ ] 直传目前仅身份像素 JPEG→JPEG；需要 EXIF 方向/旋转裁剪/缩放/调色、JPEG→PNG 等目标或其他厂商时仍是原硬解/RGB/软件输出。它不是独立 decoder/encoder 选择或跨厂商组合，也不支持 HEVC/AV1 新的高位深/Alpha/GPU缩放；原始 NV12 为独立质量检查仍会回读，未宣称零回读或纯硬件吞吐。继续推进可先实测直接路线的细阶段，再独立设计跨厂商与 GPU 处理契约，除非有证据不继续改会话容量。
+
+## v38 本机验收 · Intel 多槽会话、未初始化输出与 JPEG 扩展名（2026-12-17）
+
+- [x] `native/intel.cpp` 将 oneVPL 空闲会话由单槽改为至多四槽的独占借用池；取不到空闲或并发超四路仍新建会话，不降并发；每图继续独立 Init/Sync/drain/Close，成功关闭才交还，错误销毁整个会话，退出先 `release_idle` 再卸载 dispatcher。新增诊断 `imag2_vpl_idle_count()` 与 ignored release 实机测试，确认并发两个借用者实际保留两槽、显式释放归零以及释放后可重新建立。无新依赖、Auto 路由或像素/质量参数变更。
+- [x] `hardware/jpeg_native.rs` 的 Intel 原生输出改用 `MaybeUninit<u8>` 有界预分配，成功且校验实际写入长度后才形成已初始化字节切片，避免编码前清零最坏 512 MiB 容量与解码前清零整幅 NV12；取消/失败继续丢弃未读缓冲。仅扩池的 720 项对照显示收益不普遍；加入按需初始化后，最终发布验证二进制的 Intel JPEG 热执行中位数下降 7.5–13.5%，四组 JPEG 完整墙钟改善 1.025–1.084×；PNG 与其他差异仍在噪声/无稳定收益范围，不能推广为任意照片加速。正式证据见[最终复验](../out/v38-final-benchmark-verified/results.json)，首次候选构建报告保留作历史。
+- [x] 两个 JPEG 后端、桌面导入及 raster 软件入口统一识别 `.jpg/.jpeg/.jpe/.jif/.jfi/.jfif`（大小写不敏感），共用 `imag2_core::is_jpeg_filename()`；Auto 仍不自动选择 JPEG 硬路线，签名/完整 baseline420/EXIF/预算检查不变。512×288 源经 Intel 输出 PNG，四个别名与 `.jpg` 对照五份输出 SHA-256 完全一致且报告 `intel-jpeg`；`.jfif` 另经 NVIDIA 实际解码输出 PNG，报告 `nvidia-jpeg` 且同一 SHA-256。最终二进制复验报告见[别名验收](../out/v38-alias-check/verified-run/report.json)与[对照](../out/v38-alias-check/verified-run/report-nvidia.json)。
+- [ ] 后续 Intel 应先做细阶段跟踪再决定是否继续改动会话容量/生命周期；当前不按并发数继续扩槽。NVIDIA 逐图 parser/decoder/surface 复用、独立 decoder/encoder 偏好或跨厂商组合、GPU 缩放/高位色深/AVIF Alpha、第三方 HEIF 网格/多图/辅助图另立契约和证据，不在本轮冒充已实现。
+- [x] 最终 fmt、严格工作区 Clippy、全工作区全部含 ignored 测试通过（0 failed / 0 ignored）；release CLI/桌面构建成功，最终 CLI SHA-256 `613d943d7151733de468912619deceb62ae21a1ba368b220c3670cf7ddfadede`、desktop `b7cf191869bd589145acc27c443f9bb32b2550fb7873ed427f50186f427dd548`。最终二进制重跑 720 项基准与 JPEG 别名报告；文档按 text-encoding-hygiene 复检，未打包/发布。
+
+## v37 本机验收完成 · NVIDIA JPEG 阶段测量与 primary-context 复用（2026-12-17）
+
+- [x] 建立独立于诊断探针的 strict production 计时入口：分模块/上下文、parser、解析解码提交、Map/状态同步、NV12 拷回、逐图清理；普通生产不读时钟，加计时输出与未加计时生产逐字节相同。三照片 2K/5K 报告证明重复初始化是主要成本（59–63 ms 降至约 0.04 ms）；计时范围与全部中位数见[基准](BENCHMARKS.md)。
+- [x] 生产路径复用至多一个进程内 CUDA primary context 与驱动模块；每图仍创建/校验/销毁独立 parser、decoder、surface、ctx lock，恢复线程原上下文。失败驱逐缓存，共享所有权保护仍在进行的调用者；动态宿主要求 join 后 `imag2_nv_jpeg_release_idle`。诊断探针保留原冷生命周期和 580B ABI。
+- [x] 并发/恢复专项通过：三线程共享上下文、一个损坏流拒绝后其余解码继续、显式释放与重建；NVIDIA JPEG 应用 2 项集成覆盖预览、硬解软编、旋转裁剪、预算、取消、无覆盖与源不变。CLI 验收解码 MAE 0.021659 / 软编重编码 MAE 0.453280，doctor decode verified、encode unsupported。
+- [x] release 三照片 2K/5K、PNG/q88 JPEG 软重编码、1/2 文件 worker 对照旧 v36/新 NVIDIA/Intel/Auto 共 **576/576** 成功；旧新 NVIDIA 每输出 SHA-256 一致。分阶段总中位数 2K 105.055–111.716→31.300–35.465 ms、5K 214.834–230.814→152.705–166.447 ms；完整墙钟改善 1.09–1.90×。Auto 八组仍最快，普通 Auto 和输出质量参数不变；报告见[实际验收](../out/v37-jpeg-production-release-v2/results.json)，未打包/推送/发布，公开版本仍 v32。
+- [ ] 后续如继续压 NVIDIA JPEG 热路径，先评估逐图 parser/decoder 或 surface 的有界复用及 CPU 转换/回读占比；当前只证明 primary context 复用，不宣称纯硬件吞吐或与软件等画质。若评估 nvJPEG，需强制硬件 backend 实测并单列依赖，不把现有 Hybrid 冒充固定 NVDEC。
+- [ ] Intel 多 worker 仍缺少细阶段跟踪；有实测依据后再评有界多槽会话池，不按并发数盲目扩池。
+- [ ] 独立 decoder/encoder 偏好或跨厂商组合仍未实现；当前每任务选同一厂商，硬解软编沿目标编码器走已实现路径。高位深软件中间帧、GPU 缩放另立质量/预算契约。
+
+## v36 本机验收完成 · NVIDIA JPEG Hybrid 生产接入（2026-12-17）
+
+- [x] 将已实测的 NVIDIA `nvcuvid` JPEG Hybrid（CUDA+CPU）接入生产 `nvidia-jpeg` 后端：显式 `backend=nvidia` 且 `.jpg/.jpeg` 源；复用严格 baseline420 解析、EXIF、像素操作、内存/像素/码流预算与无覆盖提交。Auto 仍走软件 JPEG，普通像素源显式选 Nvidia 的 JPEG 目标在无编码器时明确拒绝，不误标或回退。
+- [x] 补齐硬解软编：JPEG 目标由 libvips 软件重编码并在 `verification.method` 同时报告 Hybrid 解码与 `libvips software JPEG encode`；PNG/TIFF/WebP 无损/普通像素 JXL/显式 libvips saver 沿用既有硬解加软件输出组合。快速预览跳过目标编码、精确预览真实导出再读回；修复 HEIC/AVIF 目标在快速预览替换编码器时被误路由到 `nvidia-jpeg` 的回归。
+- [x] 原生生产 FFI 严格校验指针/尺寸/容量和单帧回调；Map 后强制 GetDecodeStatus，InProgress 时 `cuCtxSynchronize` 一次再查并要求 `Success`；完整逆序清理，驱动/cleanup 失败不报成功。诊断探针保留 580B ABI 与旧三 flags 行为。截断扫描必须拒绝，下一独立解码恢复并与基线逐字节一致。
+- [x] release 验收：CLI PNG 解码 MAE 0.021659/max3，libvips 软件重编码 JPEG MAE 0.453280/max3，doctor decode verified/encode unsupported；三张真实照片×2K/5K×两份、两文件worker共 24 分支全部成功，PNG 最大 MAE 0.633735，JPEG 最大 0.124775。证据见[CLI](../out/v36-nvidia-jpeg-cli-final/results.json)与[照片](../out/v36-nvidia-jpeg-photos-final/results.json)。
+- [x] 最终格式、严格工作区 Clippy、全工作区含 ignored 测试、release 双程序构建与 NVIDIA CLI/doctor 复验通过；文档、示例与 HANDOFF 更新；公开 Release 仍 v32，未打包/推送/发布。
+- [x] v37 已完成 NVIDIA JPEG 分阶段性能与 Auto 软件对照，并据实测实现有界 primary-context 复用；普通 Auto 仍软件路线，证据与限制见上节。
+- [ ] 若继续优化 Intel 多 worker，先分阶段跟踪会话启动/颜色转换/像素处理/验证开销，再评有界多槽会话池；当前 2K 四 worker 未改善，不盲目加并发。
+- [ ] 后续考虑独立 decoder/encoder 偏好或跨厂商组合（例如 NVIDIA Hybrid JPEG 解码→Intel oneVPL JPEG 编码，或 Intel/NVIDIA HEIF 解码→另一厂商编码）；当前仍每任务选一个后端。高位深软件中间帧、GPU 缩放另立质量/预算契约。
+
+## v35 本机验收完成 · JPEG转换与真实照片（2026-12-17）
+
+- [x] Intel JPEG full601转换按偶数行带并行；冻结v34整数公式、饱和边界/伪随机/非整带尺寸逐字节核对，取消与线程上限验证通过。release 5K纯转换双线程约快1.6倍，无额外整图缓存。
+- [x] 真实三照片×2K/5K×1/2/4文件worker×新旧Intel/Auto×3轮，共648任务全部成功；新旧Intel输出哈希全同，源不变。完整墙钟并无普遍提速，Auto仍快，默认路由不变。数据见[基准](BENCHMARKS.md)。
+- [x] NVIDIA现有nvcuvid JPEG Hybrid隔离探针，Default/PreferCUDA/PreferCUVID测试图及2K/5K照片真实解码、拷回、独立颜色检查通过。修正Map后状态仍为InProgress的异步检查时机，显式同步后仍要求Success；不宣称专用NVDEC JPEG，不安装nvJPEG。
+- [x] v36 已完成 NVIDIA JPEG Hybrid 生产接入：共用严格 JPEG 解析/EXIF/预算，补软编码输出与快速/精确预览、损坏和失败恢复测试；上下文复用与吞吐优化转 v36 未完成项。探针不能替代生产接口。
+- [ ] 若继续优化Intel多worker，先分阶段跟踪会话启动/颜色转换/像素处理/验证开销，再评有界多槽会话池；当前2K四worker未改善，不盲目加并发。
+- [x] 最终格式、严格Clippy、工作区含ignored全部通过（0失败/0忽略），release双程序构建与Intel CLI/doctor验收通过；NVIDIA三照片两尺寸加测试图×3偏好21/21实际解码与独立核对全部成功。交接及文档已更新，公开版本仍v32。
+
+## v34 开发中 · 硬解软编与 Intel 会话复用（2026-12-17）
+
+- [x] 审查现有混合路径：两家HEIF→JPEG/PNG/TIFF/WebP、Intel JPEG→PNG/TIFF/WebP原已支持硬解软编；缺口为普通像素JXL和显式Vips saver。
+- [x] 扩展两家HEIF及Intel JPEG硬解→普通像素JXL、显式libvips saver，内存像素交接；保留重构路径、显式loader拒绝与各编码器策略。HEIF RGB ICC支持保留/转换，Intel JPEG仍Strip+Unmanaged，JXL仅Strip。10位源在软件像素链为8位，不能称源10位无损。
+- [x] 新增5项应用回归，覆盖两厂商HEIF 8/10位、方向/奇数裁剪、Intel JPEG EXIF、HEIC Alpha隐藏RGB、ICC、两种预览、缓存、预算/取消/源不变；缺JXL库及仅够解码的预算下快速预览仍成功，精确预览明确失败。实际硬解路线字符串逐项核对。
+- [x] Intel JPEG改用与AV1/HEVC共用的单槽独占会话池；统一API析构顺序，成功finish才归还、失败销毁。3项硬件专项覆盖跨格式/位深切换、原生失败恢复、双worker并发与变尺寸。
+- [x] release新旧交替基准252项成功，新旧硬件输出哈希全部一致；热执行中位数旧/新约7.97–29.31倍，CPU Auto在这组渐变图仍更快，保持普通Auto JPEG软件策略。证据 [报告](../out/v34-jpeg-session-release-verified/results.json)、[基准](BENCHMARKS.md)、[复跑脚本](../scripts/intel_jpeg_sessions.py)。
+- [x] fmt、严格工作区Clippy、全工作区全部含ignored测试通过，0失败/0忽略；最终CLI和桌面release构建成功。未打包/推送/发布，公开Release仍v32。
+- [x] v35完成真实照片/更大尺寸、批处理墙钟与1/2/4worker分布及full601按行并行，结论见上节；未改默认。
+- [x] v35完成已有nvcuvid JPEG Hybrid独立实机探针，标注CUDA+CPU；未安装新依赖、未新增NVIDIA JPEG生产入口。若评nvJPEG仍须强制hardware backend实际验证，不能按RTX型号猜专用单元。
+- [ ] 后续设计再考虑独立decoder/encoder偏好或跨厂商组合；当前backend仍是每任务同一厂商选择，Intel JPEG源→硬件AVIF/HEIC仍由目标HEIF后端接收、JPEG经软件解码。高位深软件中间帧、GPU缩放须另立质量/预算契约。
+
+## v33 开发中 · 硬件利用与 JPEG 扩展（2026-12-17，本机验收）
+
+- [x] 实现 NVIDIA/Intel 规范 HEIC Alpha 双图硬解；8/10 位、跨厂商和两种预览定向回归通过，CLI 报告在 `out/v33-heic-alpha-cli/results.json`。
+- [x] 补测2048×1152双图硬解 **release**：Alpha与独立软件逐字节一致、RGB max1，硬解38.04–55.30 ms，软件69.82–119.54 ms，各组快1.26/1.88/1.98/2.61倍；数据 `out/v33-alpha-large/decode-comparison-release.json`。昨日debug数据保留为历史，不作发布性能结论；仅本机此样本。
+- [x] Intel JPEG 强制硬件实际编解码/WIC交叉探针通过；明确JPEG full-range BT.601、baseline4208位范围。证据 `out/v33-format-probe/JPEG-PROBE.md`。
+- [x] 完成 Intel JPEG 初版后端及应用闭环；解码探针中心max0/全图MAE0.281562通过，JPEG编码/解码、EXIF方向、几何、两种预览、取消/预算/无覆盖/懒加载回归通过。当前仅Strip+Unmanaged，其他策略明确拒绝。
+- [x] JPEG原生补齐额外帧/剩余码流保护和错误码分类；修复改名JPEG绕严格解析、无扩展输入路由、实际像素峰值预检与既有HEIF显式loader快速预览兼容。release CLI验证及doctor双方向verified，证据 `out/v33-intel-jpeg-cli-release/results.json`。
+- [ ] 评估小图会话复用及大图CPU/GPU传输，按实际性能选择默认策略；NVIDIA JPEG优先评nvJPEG依赖与强制backend支持/已有NVDECODE hybrid入口，不宣称所有GPU具有专用JPEG单元。
+- [x] 更新公开文档、Intel JPEG示例与随包清单，审最终差异；fmt、严格Clippy、release双程序构建、打包清单5项回归通过。
+- [x] 最后一轮全工作区含ignored测试全部通过，0失败/0忽略；交接与文档最终编码复检通过。尚未打包/发布，详情见 [HANDOFF](../HANDOFF.md) 顶部v33验收记录。
+
 ## v32 · 第二轮处理流程复审（2026-12-15）
 
 - [x] 修复 CLI 报告与计划输出/目录冲突、晚期报告错误隐藏结果，以及 recent 工作流索引覆盖文档；定向回归通过。

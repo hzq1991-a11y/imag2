@@ -1,6 +1,23 @@
-# PNG Alpha 硬件编码规范证据与生产接入（v29–v30）
+# HEIC Alpha 双图硬件编解码与规范证据（v29–v33）
 
 2026-12-15，本机 NVIDIA NVENC 与 Intel oneVPL。v30 起，本项目输出的 HEIC 支持保留透明度：主图与隐藏的全范围 4:2:0 Alpha 辅助图分别硬件编码为 HEVC，再由 [alpha.rs](../crates/imag2-adapters/src/hardware/alpha.rs) 写成双 item HEIF。AVIF 保留 Alpha 的硬件输出按用户决策不实现，也不做“主图硬件 + Alpha 软件单色”的混合路径；动作执行后无 Alpha 时仍可硬编 AVIF/HEIC，`flatten` 行为不变。软件编码路径保持原有边界；该能力从 v32 发布包起随包提供。
+
+## v33 双图硬解（开发中）
+
+本项目 canonical 双 item HEIC 现在可在 NVIDIA NVDEC 或 Intel oneVPL 上分别硬解主图与 Alpha 辅助图，支持 8/10 位。主图限定 limited BT.709；辅助图限定 full-range HEVC，取原始 Y 作为 Alpha，不经 YUV→RGB 或 limited-range 缩放。10 位 Alpha 转 RGBA8 采用截位并与独立 libheif 校准，避免按 0–1023 重新归一化造成 1 级差异。RGB8 与 Alpha 在主机接成 straight RGBA，编码和解码能力应分别理解：Alpha 编码仍有损，硬解与 libheif 相同不表示恢复原图 Alpha。
+
+双图硬解仅接受本项目严格标记和校验的 canonical 布局；第三方任意 Alpha/辅助图布局仍拒绝，AVIF Alpha 仍不支持。显式 FFmpeg 的 Alpha 兼容分支继续 CPU libheif 回读，行为不变。这里也不承诺带 Alpha 的设备表面直通转码或全 GPU 像素操作。
+
+[2048×1152 release 解码对照](../out/v33-alpha-large/decode-comparison-release.json)：使用 `cargo test --release`，报告记录 `build_profile=release`；后端 2 线程、2048 MiB，每个解码器预热 1 次，在本机热进程中测 3 轮并取中位数。计时含文件读取、受限提取及 CPU YUV/RGBA 转换，排除预检、探测、输出编码和输出验证。下表耗时和 CPU/硬解耗时比按 JSON 精确值计算后保留两位小数，报告保留原始精度。
+
+| 厂商 | 位深 | 双图硬解 ms | CPU libheif ms | CPU/硬解耗时比 | RGB 最大差 | RGBA8 Alpha 最大差 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NVIDIA | 8 | 55.30 | 69.82 | 1.26× | 1 | 0 |
+| Intel | 8 | 38.04 | 71.64 | 1.88× | 1 | 0 |
+| NVIDIA | 10 | 54.13 | 107.34 | 1.98× | 1 | 0 |
+| Intel | 10 | 45.85 | 119.54 | 2.61× | 1 | 0 |
+
+这四组 release 硬解均快于 CPU，仅证明本机此样本与上述计时范围的收益，不能推广为所有尺寸、图像或驱动的性能结论。[此前 debug 对照](../out/v33-alpha-large/decode-comparison.json)保留为历史：当时 Rust YUV/RGBA 转换处于未优化调试构建，硬解耗时 126.64–150.46 ms、CPU 67.59–113.52 ms，不用于发布性能判断，也不与 release 数值混算。v33 已通过本机格式、严格 Clippy、全工作区含 ignored 测试、release 双程序构建及 CLI 验收，尚未发布；以下 v29/v30 内容保留其原始取证与验收范围。
 
 ## 三层证据
 

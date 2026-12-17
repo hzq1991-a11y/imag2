@@ -1,6 +1,6 @@
 //! One synchronous frame per call. No global driver initialization at startup.
-use super::{ImageCodec, Layout, codec::EncodeOptions, stream, yuv};
-use imag2_core::{CancellationToken, Chroma, Error, Quantization, Result, Speed};
+use super::{ImageCodec, Layout, alpha, codec::EncodeOptions, stream, yuv};
+use imag2_core::{CancellationToken, Chroma, Error, Quantization, Result, SchedulerConfig, Speed};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10,23 +10,23 @@ pub(super) enum Vendor {
 }
 
 #[repr(C)]
-struct Transcode {
-    src_hevc: i32,
-    dst_hevc: i32,
-    width: i32,
-    height: i32,
-    depth: i32,
-    quality: i32,
-    speed: i32,
-    out_w: i32,
-    out_h: i32,
-    x: i32,
-    y: i32,
-    xx: i32,
-    xy: i32,
-    yx: i32,
-    yy: i32,
-    quantization: i32,
+pub(super) struct Transcode {
+    pub(super) src_hevc: i32,
+    pub(super) dst_hevc: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) depth: i32,
+    pub(super) quality: i32,
+    pub(super) speed: i32,
+    pub(super) out_w: i32,
+    pub(super) out_h: i32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) xx: i32,
+    pub(super) xy: i32,
+    pub(super) yx: i32,
+    pub(super) yy: i32,
+    pub(super) quantization: i32,
 }
 const _: () = assert!(size_of::<Transcode>() == 64);
 
@@ -322,6 +322,46 @@ impl Vendor {
         cancel.check()?;
         Ok(bytes)
     }
+    /// Decode the two independently coded HEVC items with the selected device.
+    /// Only the primary passes through YUV color conversion; alpha is raw Y.
+    pub fn decode_alpha(
+        self,
+        path: &Path,
+        layout: &Layout,
+        limits: &SchedulerConfig,
+        cancel: &CancellationToken,
+    ) -> Result<image::DynamicImage> {
+        let [primary, auxiliary] = alpha::extract(path, layout, limits, cancel)?;
+        let size = (layout.info.width, layout.info.height);
+        let depth = layout.info.bits_per_channel;
+        let options = EncodeOptions {
+            format: ImageCodec::Hevc,
+            depth,
+            quality: 0,
+            speed: Speed::Balanced,
+            chroma: Chroma::Cs420,
+            quantization: Quantization::Standard,
+        };
+        let yuv = self.frame(false, size, options, &primary, None)?;
+        drop(primary);
+        cancel.check()?;
+        let rgb = yuv::unpack(
+            &yuv,
+            size,
+            depth,
+            layout.matrix,
+            layout.full_range,
+            limits.backend_threads,
+            cancel,
+        )?;
+        drop(yuv);
+        let mut rgba = image::DynamicImage::ImageRgb8(rgb).into_rgba8();
+        let yuv = self.frame(false, size, options, &auxiliary, None)?;
+        drop(auxiliary);
+        cancel.check()?;
+        attach_alpha(&mut rgba, &yuv, depth, cancel)?;
+        Ok(image::DynamicImage::ImageRgba8(rgba))
+    }
     pub fn transcode(
         self,
         (format, path, layout): (ImageCodec, &Path, &Layout),
@@ -451,11 +491,131 @@ impl Vendor {
     }
 }
 
+/// Decode-only capability probe: checked-in bitstreams do not require the
+/// selected device to have a working encoder to establish decoder support.
+pub(super) fn test_alpha_decode(vendor: Vendor, depth: u8, threads: usize) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let primary = dir.path().join("primary.heic");
+    let path = dir.path().join("alpha.heic");
+    let (picture, auxiliary): (&[u8], &[u8]) = match depth {
+        8 => (
+            include_bytes!("alpha-primary-8.heic"),
+            include_bytes!("alpha-plane-8.hevc"),
+        ),
+        10 => (
+            include_bytes!("alpha-primary-10.heic"),
+            include_bytes!("alpha-plane-10.hevc"),
+        ),
+        _ => return Err(Error::Invalid("HEIC alpha requires 8/10-bit depth".into())),
+    };
+    std::fs::write(&primary, picture)?;
+    let cancel = CancellationToken::default();
+    let limits = SchedulerConfig {
+        backend_threads: threads,
+        ..Default::default()
+    };
+    alpha::write(
+        &primary,
+        auxiliary,
+        (512, 320),
+        depth,
+        &path,
+        &Default::default(),
+        &cancel,
+    )?;
+    let layout = ImageCodec::Hevc.inspect(&path, &limits)?;
+    let actual = vendor
+        .decode_alpha(&path, &layout, &limits, &cancel)?
+        .into_rgba8();
+    let expected = super::readback::decode_alpha(&path, &layout, &limits, &cancel)?.into_rgba8();
+    for (pixel, reference) in actual.pixels().zip(expected.pixels()) {
+        if pixel[3] != reference[3] || (0..3).any(|c| pixel[c].abs_diff(reference[c]) > 3) {
+            return Err(Error::Processing(
+                "HEIC hardware alpha decode differs from independent libheif reference".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn attach_alpha(
+    rgba: &mut image::RgbaImage,
+    yuv: &[u8],
+    depth: u8,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    cancel.check()?;
+    let (w, h) = rgba.dimensions();
+    if yuv.len() != yuv::extent(w as usize, h as usize, depth)? {
+        return Err(Error::Processing(
+            "invalid decoded HEIC alpha plane length".into(),
+        ));
+    }
+    let stride = w as usize * if depth == 8 { 1 } else { 2 };
+    for (row, luma) in rgba
+        .as_mut()
+        .chunks_exact_mut(w as usize * 4)
+        .zip(yuv[..stride * h as usize].chunks_exact(stride))
+    {
+        cancel.check()?;
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            // libheif reduces native 10-bit alpha to 8 bits by truncation.
+            // P010 stores the ten valid bits in the high bits of each word.
+            pixel[3] = if depth == 8 { luma[x] } else { luma[x * 2 + 1] };
+        }
+    }
+    cancel.check()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use imag2_core::{Axis, Operation};
     use std::fs;
+
+    #[test]
+    fn decoded_alpha_uses_full_range_y_and_truncates_p010_without_changing_rgb() {
+        let cancel = CancellationToken::default();
+        for depth in [8, 10] {
+            let mut rgba = image::RgbaImage::from_pixel(256, 256, image::Rgba([23, 57, 199, 0]));
+            let mut plane = vec![0; yuv::extent(256, 256, depth).unwrap()];
+            for i in 0..65536 {
+                if depth == 8 {
+                    plane[i] = i as u8;
+                } else {
+                    plane[i * 2..i * 2 + 2]
+                        .copy_from_slice(&(((i % 1024) as u16) << 6).to_le_bytes());
+                }
+            }
+            attach_alpha(&mut rgba, &plane, depth, &cancel).unwrap();
+            for (i, pixel) in rgba.pixels().enumerate() {
+                assert_eq!(&pixel.0[..3], &[23, 57, 199]);
+                assert_eq!(
+                    pixel[3],
+                    if depth == 8 {
+                        i as u8
+                    } else {
+                        ((i % 1024) >> 2) as u8
+                    }
+                );
+            }
+            assert!(attach_alpha(&mut rgba, &plane[..plane.len() - 1], depth, &cancel).is_err());
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert!(attach_alpha(&mut rgba, &plane, depth, &cancelled).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires NVIDIA/Intel HEVC hardware and pinned libheif reference"]
+    fn dual_item_alpha_hardware_decode_matches_independent_reference() {
+        for vendor in [Vendor::Nvidia, Vendor::Intel] {
+            for depth in [8, 10] {
+                println!("HEIC alpha decode: {} {depth}", vendor.name());
+                test_alpha_decode(vendor, depth, 2).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn hevc_alpha_planes_preserve_full_range_and_neutral_chroma() {

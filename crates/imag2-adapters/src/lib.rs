@@ -103,6 +103,10 @@ fn discover_options(
     };
     let jxl =
         Arc::new(LazyJxlBackend::new(config.jxl_library.as_deref()).with_pixels(pixels.clone()));
+    let jpeg =
+        hardware::JpegBackend::intel(pixels.clone(), jxl.clone(), config.backend_threads.max(1));
+    let nvidia_jpeg =
+        hardware::JpegBackend::nvidia(pixels.clone(), jxl.clone(), config.backend_threads.max(1));
     let gpu = hardware::Gpu::adapters(pixels, jxl.clone(), config.backend_threads.max(1));
     components.insert(
         0,
@@ -122,6 +126,18 @@ fn discover_options(
         });
         backends.push(Arc::new(backend));
     }
+    components.push(if probe_gpu {
+        jpeg.probe_component()
+    } else {
+        jpeg.status()
+    });
+    backends.push(Arc::new(jpeg));
+    components.push(if probe_gpu {
+        nvidia_jpeg.probe_component()
+    } else {
+        nvidia_jpeg.status()
+    });
+    backends.push(Arc::new(nvidia_jpeg));
     // RasterBackend remains a reference implementation for parity tests only.
     components.push(if probe_jxl {
         dng.probe_component()

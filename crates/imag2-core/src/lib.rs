@@ -18,6 +18,18 @@ use std::{
 pub const SCHEMA_VERSION: u32 = 4;
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Common JPEG filename spellings. Routing is by name; the decoder still
+/// verifies the signature, complete baseline profile and pixel limits.
+pub fn is_jpeg_filename(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["jpg", "jpeg", "jpe", "jif", "jfi", "jfif"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
 /// Stable public diagnostic codes shared by plans, events, reports and frontends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -549,10 +561,11 @@ impl ImageJob {
     /// Route a hardware export by target format, otherwise by input format.
     /// Reconstruction stays on its dedicated byte-preserving path.
     pub fn hardware_backend(&self) -> Option<&'static str> {
-        // libvips operations are ordinary pixel steps for the GPU backend;
-        // only a libvips container encoder leaves the hardware encode route.
+        // Explicit vendors may decode into a libvips software saver. Auto keeps
+        // the existing native libvips route for those explicitly named savers.
         if self.export.encoder.is_reconstruction()
-            || matches!(self.export.encoder, EncoderConfig::Vips { .. })
+            || (matches!(self.export.encoder, EncoderConfig::Vips { .. })
+                && self.export.backend == BackendPreference::Auto)
         {
             return None;
         }
@@ -565,13 +578,37 @@ impl ImageJob {
             EncoderConfig::Avif { .. } => Some(avif),
             EncoderConfig::Heic { .. } => Some(heic),
             _ => {
-                let ext = self.source.extension()?;
-                if ext.eq_ignore_ascii_case("avif") {
+                let ext = self.source.extension();
+                if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("avif")) {
                     Some(avif)
-                } else if ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif") {
+                } else if ext.is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
+                }) {
                     Some(heic)
                 } else {
-                    None
+                    let jpeg_extension = is_jpeg_filename(&self.source);
+                    let jpeg_outputs = matches!(
+                        self.export.encoder,
+                        EncoderConfig::Jpeg { .. }
+                            | EncoderConfig::Png { .. }
+                            | EncoderConfig::Tiff
+                            | EncoderConfig::WebpLossless
+                            | EncoderConfig::Jxl { .. }
+                            | EncoderConfig::Vips { .. }
+                    );
+                    if self.export.backend == BackendPreference::Intel
+                        && (matches!(self.export.encoder, EncoderConfig::Jpeg { .. })
+                            || (jpeg_extension && jpeg_outputs))
+                    {
+                        Some("intel-jpeg")
+                    } else if self.export.backend == BackendPreference::Nvidia
+                        && jpeg_extension
+                        && jpeg_outputs
+                    {
+                        Some("nvidia-jpeg")
+                    } else {
+                        None
+                    }
                 }
             }
         }
@@ -782,6 +819,53 @@ mod hardware_route_tests {
     }
 
     #[test]
+    fn intel_jpeg_is_explicit_and_does_not_displace_heif_or_reconstruction() {
+        let mut job = hardware_job(Operation::Rotate { degrees: 90 });
+        job.export.encoder = EncoderConfig::Jpeg {
+            quality: 90,
+            background: [255, 255, 255],
+        };
+        assert_eq!(job.hardware_backend(), None);
+        job.export.backend = BackendPreference::Intel;
+        assert_eq!(job.hardware_backend(), Some("intel-jpeg"));
+        job.source = PathBuf::from("extensionless");
+        assert_eq!(job.hardware_backend(), Some("intel-jpeg"));
+        job.source = PathBuf::from("input.heic");
+        assert_eq!(job.hardware_backend(), Some("intel-heic"));
+        job.source = PathBuf::from("input.JPEG");
+        job.export.encoder = EncoderConfig::Png {
+            compression: PngCompression::Fast,
+        };
+        assert_eq!(job.hardware_backend(), Some("intel-jpeg"));
+        job.export.backend = BackendPreference::Nvidia;
+        assert_eq!(job.hardware_backend(), Some("nvidia-jpeg"));
+        job.export.backend = BackendPreference::Intel;
+        job.export.encoder = EncoderConfig::JpegToJxl { effort: 7 };
+        assert_eq!(job.hardware_backend(), None);
+    }
+
+    #[test]
+    fn jpeg_filename_aliases_keep_explicit_routes_but_never_route_auto() {
+        for name in ["a.jpg", "a.JPEG", "a.jpe", "a.JIF", "a.jfi", "a.jfif"] {
+            assert!(is_jpeg_filename(Path::new(name)), "{name}");
+            let mut job = hardware_job(Operation::Rotate { degrees: 90 });
+            job.source = name.into();
+            job.export.encoder = EncoderConfig::Png {
+                compression: PngCompression::Fast,
+            };
+            job.export.backend = BackendPreference::Nvidia;
+            assert_eq!(job.hardware_backend(), Some("nvidia-jpeg"), "{name}");
+            job.export.backend = BackendPreference::Intel;
+            assert_eq!(job.hardware_backend(), Some("intel-jpeg"), "{name}");
+            job.export.backend = BackendPreference::Auto;
+            assert_eq!(job.hardware_backend(), None, "{name}");
+        }
+        for name in ["a.png", "a.jpg.txt", "a", "a.jxl"] {
+            assert!(!is_jpeg_filename(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn hardware_route_accepts_libvips_operations_before_encoding() {
         let flatten = Operation::Vips {
             name: "flatten".into(),
@@ -791,5 +875,76 @@ mod hardware_route_tests {
             hardware_job(flatten).hardware_backend(),
             Some("nvidia-avif")
         );
+    }
+
+    #[test]
+    fn hardware_sources_can_use_software_jxl_and_explicit_native_savers() {
+        let mut job = hardware_job(Operation::Rotate { degrees: 90 });
+        for encoder in [
+            EncoderConfig::Jxl {
+                quality: 90,
+                lossless: true,
+                effort: 3,
+            },
+            EncoderConfig::Vips {
+                name: "webpsave".into(),
+                args: Default::default(),
+            },
+        ] {
+            job.export.encoder = encoder;
+            for (preference, heic) in [
+                (BackendPreference::Nvidia, "nvidia-heic"),
+                (BackendPreference::Intel, "intel-heic"),
+            ] {
+                job.export.backend = preference;
+                job.source = "source.HEIC".into();
+                assert_eq!(job.hardware_backend(), Some(heic));
+                job.source = "source.JPEG".into();
+                assert_eq!(
+                    job.hardware_backend(),
+                    Some(if preference == BackendPreference::Intel {
+                        "intel-jpeg"
+                    } else {
+                        "nvidia-jpeg"
+                    })
+                );
+                job.source = "source.png".into();
+                assert_eq!(job.hardware_backend(), None);
+            }
+        }
+        job.export.backend = BackendPreference::Auto;
+        job.source = "source.heic".into();
+        assert_eq!(job.hardware_backend(), None);
+        job.export.encoder = EncoderConfig::Jxl {
+            quality: 90,
+            lossless: true,
+            effort: 3,
+        };
+        assert_eq!(job.hardware_backend(), Some("nvidia-heic"));
+    }
+
+    #[test]
+    fn nvidia_jpeg_hybrid_is_explicit_decode_only_and_never_replaces_auto_or_reconstruction() {
+        let mut job = hardware_job(Operation::Rotate { degrees: 90 });
+        job.source = "source.JPEG".into();
+        job.export.encoder = EncoderConfig::Jpeg {
+            quality: 90,
+            background: [255, 255, 255],
+        };
+        assert_eq!(job.hardware_backend(), None);
+        job.export.backend = BackendPreference::Nvidia;
+        assert_eq!(job.hardware_backend(), Some("nvidia-jpeg"));
+        job.export.encoder = EncoderConfig::Png {
+            compression: PngCompression::Fast,
+        };
+        assert_eq!(job.hardware_backend(), Some("nvidia-jpeg"));
+        job.export.backend = BackendPreference::Auto;
+        assert_eq!(job.hardware_backend(), None);
+        job.export.backend = BackendPreference::Nvidia;
+        job.source = "source.png".into();
+        assert_eq!(job.hardware_backend(), None);
+        job.source = "source.JPEG".into();
+        job.export.encoder = EncoderConfig::JpegToJxl { effort: 7 };
+        assert_eq!(job.hardware_backend(), None);
     }
 }

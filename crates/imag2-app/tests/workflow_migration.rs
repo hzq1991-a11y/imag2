@@ -146,9 +146,8 @@ fn shipped_v3_and_v4_examples_load_as_current_without_changing_parameters() {
                     EncoderConfig::DngCfaJxl { .. } | EncoderConfig::DngCfaRestore)
             )
         });
-        assert_eq!(
-            expected.schema_version,
-            if uses_cfa { 4 } else { 3 },
+        assert!(
+            expected.schema_version == 4 || (!uses_cfa && expected.schema_version == 3),
             "{}",
             path.display()
         );

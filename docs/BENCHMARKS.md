@@ -1,5 +1,352 @@
 # 预览基准与性能验收
 
+## v43 · Wuffs PNG 解码候选负结果（2026-12-17，未合入）
+
+### 先确认能加速哪一段
+
+针对“PNG 似乎最慢，考虑 google/wuffs”的反馈，核对 Wuffs v0.3.6（commit `b69ebf4606d8dbf2a67accf6ca2ce88434c5062a`）：提供 PNG 等格式的内存安全**解码器，没有 PNG 编码器**。项目已由 libvips 8.19 支持常规输入/输出；Wuffs 能尝试替代的是 PNG 输入解码与像素交接，不能直接降低写出编码耗时，也不是新增格式支持。没有新生产依赖、路由或质量参数变更。
+
+为实测而不只比较解码器宣传数字，候选仅在主执行路径尝试解码常规 RGB/RGBA PNG：Wuffs 输出再经 libvips memory import 交现有处理和输出，仍走独立回读；其余颜色类型、不支持/损坏输入回到 libvips，`open`、预检、预览与编码器未改。冻结基线为 [v42 CLI](../out/v43-base/imag2-v42.exe)，SHA-256 `94a1b1b404cedf4cb37fb594b4314d80361241074e4664fde316d5e3a26e1d64`；被测候选 CLI 为 [归档候选](../out/v43-wuffs-negative-experiment/imag2-wuffs-candidate.exe)，SHA-256 `f06c8d0ee63ecba4993f71a06f2b5ac9575c52054924a6cae193244171bbf09d`。候选源码/许可证、原始脚本和报告留在[负结果归档](../out/v43-wuffs-negative-experiment/README.md)，均已从最终源码移除/撤回。
+
+### 聚焦 release 探针
+
+[探针脚本](../out/v43-wuffs-negative-experiment/pilot/run_probe.py)以独立 CLI 进程处理一项，每轮交换基线与候选顺序，取应用报告 `execute_us` 的中位数；单文件 worker、4096 MiB。有效五份报告共 **172** 个基线与候选任务：`default-t2` 40、`fast` 28、`mixed-t2` 24、`mixed-fast-t2` 40、`mixed-fast-t1` 40；全部成功。这是聚焦探针，不是全量 1200 项生产矩阵，也没有宣称不同机器或任意 PNG 上相同幅度。
+
+下表耗时 ms，候选/基线大于 1 为回退；来源是[汇总的原始有效报告](../out/v43-wuffs-negative-experiment/pilot/probe-summary.json)，重复数见阶段标注。每个样本同阶段的基线与候选输出字节数/SHA-256 一致，并检查跨轮稳定。
+
+| 目标压缩/阶段 | 输入、样本 | 后端线程 | 基线 | 候选 | 候选/基线 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| JPEG→PNG 默认，5 轮 | JPEG，2K（未走 Wuffs 的参照） | 2 | 153.60 | 152.84 | 0.995× |
+| JPEG→PNG 默认，5 轮 | JPEG，5K（未走 Wuffs 的参照） | 2 | 872.34 | 868.46 | 0.996× |
+| PNG→PNG 默认，5 轮 | 照片 PNG，2K | 2 | 180.89 | 185.28 | 1.024× |
+| PNG→PNG 默认，5 轮 | 照片 PNG，5K | 2 | 1076.51 | 1118.37 | 1.039× |
+| PNG→PNG fast，7 轮 | 照片 PNG，2K | 2 | 138.81 | 144.83 | 1.043× |
+| PNG→PNG fast，7 轮 | 照片 PNG，5K | 2 | 802.88 | 851.67 | 1.061× |
+| PNG 默认，3 轮 | 5K RGBA 照片 | 2 | 1273.40 | 1300.30 | 1.021× |
+| PNG 默认，3 轮 | 2K RGB 截图 | 2 | 27.21 | 31.57 | 1.160× |
+| PNG 默认，3 轮 | 2K RGBA 截图 | 2 | 27.73 | 37.32 | 1.346× |
+| PNG 默认，3 轮 | 5K RGB sigma 照片 | 2 | 1337.18 | 1364.61 | 1.021× |
+| PNG fast，5 轮 | 5K RGBA 照片 | 2 | 933.13 | 955.82 | 1.024× |
+| PNG fast，5 轮 | 2K RGB 截图 | 2 | 24.86 | 31.04 | 1.249× |
+| PNG fast，5 轮 | 2K RGBA 截图 | 2 | 24.82 | 34.97 | 1.409× |
+| PNG fast，5 轮 | 5K RGB sigma 照片 | 2 | 975.46 | 1022.48 | 1.048× |
+| PNG fast，5 轮 | 5K RGBA 照片 | 1 | 954.83 | 980.71 | 1.027× |
+| PNG fast，5 轮 | 2K RGB 截图 | 1 | 27.82 | 33.75 | 1.213× |
+| PNG fast，5 轮 | 2K RGBA 截图 | 1 | 29.38 | 37.01 | 1.260× |
+| PNG fast，5 轮 | 5K RGB sigma 照片 | 1 | 1014.45 | 1037.60 | 1.023× |
+
+### 判读与保留边界
+
+- **候选没有可采用的端到端收益。** 默认压缩的 PNG→PNG 2K/5K 回退 2.4%/3.9%，fast 回退 4.3%/6.1%；极容易压缩的小截图回退更大（fast 双线程约 25%/41%，单线程约 21%/26%），说明固定解码/复制交接成本不能靠“压缩比高、文件小”摊薄。JPEG→PNG 未走 Wuffs，两行约 0.5% 的变化只是噪声参照，不能作为新路径收益。
+- **字节一致不等于值得接入。** 初始候选输出像素相同，但 libpng 的 `pHYs` 分辨率 2835 ppm 与导入图的 1000 ppm 不同，造成 PNG 哈希不等；将源 xres/yres 复制到导入 image 后，上述全部输出逐字节一致。最初未修复的 `probe-default.json` 保留作历史、不采用其数字。修改后仍需整文件读取、Wuffs 分配/解码、libvips memory copy、输出/独立回读；现有 libvips 集成的解码/像素交接已很快。原型还测过 Wuffs 原生 canonical BGR/BGRA 输出，Wuffs 本身比请求 swizzle 更慢，故未采用。没有加启发式只对回退较小的少数图启用，也没有把本机结果外推为 Wuffs 普遍更慢。
+- **不合入。** Wuffs 只可能是输入解码选项，不能作为 PNG 更慢输出阶段的直接编码替代。候选源码/许可证与数据仅在 `out/v43-wuffs-negative-experiment/`；最终 `crates/` 与冻结 v42 逐字节相同，未保留 Wuffs 源、C++、Rust FFI 或构建依赖，默认/显式路由均不变。恢复后的强制回归与最终产物见 [交接](../HANDOFF.md)；本轮未发布。
+
+## v42 · JPEG 全范围 BT.601 色彩交接的 AVX2 位精确加速（2026-12-17）
+
+### 动机与实现范围
+
+v41 的显式 Intel JPEG→JPEG 正交直传继续保留 GPU surface 路径，但 NVIDIA JPEG 硬解后的 full-range BT.601 NV12→RGB8、Intel 非直传路径及直传的独立参考解包仍由 CPU 完成；Intel 非直传 RGB→NV12 硬编也使用同一色彩桥。v37 的 NVIDIA 5K JPEG 分阶段中位数中，这段 NV12→RGB 约 27 ms，是原生编解码之外可独立优化的一项。v42 在 `crates/imag2-adapters/src/hardware/jpeg_native/color.rs` 为 `pack`（RGB→NV12）和 `unpack`（NV12→RGB）加入 x86_64 AVX2 分派，无 AVX2 时仍用冻结标量。原始整数系数、舍入、clamp、线程行带、预算、取消与公开 API 不改，输出逐字节一致；没有新依赖、路由变化或 GPU shader 声明。仅测试构建可用 `IMAG2_JPEG_COLOR_FORCE_SCALAR=1` 强制标量作同二进制对照，生产 CLI 不含该环境分支。
+
+### 同二进制纯转换对照
+
+最终 release 单元测试二进制交替测 `pack`/`unpack`，每模式先做一次不计时正确性调用作为预热，随后交替顺序测 5 轮取中位数；包含目标分配/清零与线程 spawn/join，不含原生编解码、探针、文件 IO 或输出比较。测试图是确定性高频合成 RGB8，解码输入由标量 pack 生成，因此也覆盖任意 NV12 的 clamp 边界。`RGB→NV12` 是打包 `pack`，`NV12→RGB` 是解包 `unpack`。
+
+[强制标量报告](../out/v42-jpeg-color-scalar-final.json)记录 `pack_backend=scalar`、`unpack_backend=scalar`；[AVX2 报告](../out/v42-jpeg-color-avx2-final.json)记录二者为 `avx2`，两者均为 release、`avx2_feature_detected=true`、`all_output_bytes_equal=true`。下表耗时 ms，倍率为标量/AVX2，大于 1 表示 AVX2 更快：
+
+| 尺寸 | 请求/实际线程 | RGB→NV12 标量 | RGB→NV12 AVX2 | 倍率 | NV12→RGB 标量 | NV12→RGB AVX2 | 倍率 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512×320 | 1 / 1 | 0.206 | 0.152 | 1.35× | 0.386 | 0.205 | 1.88× |
+| 512×320 | 2 / 1 | 0.207 | 0.149 | 1.39× | 0.381 | 0.206 | 1.84× |
+| 512×320 | 12 / 1 | 0.206 | 0.156 | 1.32× | 0.385 | 0.205 | 1.88× |
+| 2048×1152 | 1 / 1 | 3.958 | 2.405 | 1.65× | 6.950 | 2.462 | 2.82× |
+| 2048×1152 | 2 / 2 | 2.479 | 1.730 | 1.43× | 4.379 | 2.116 | 2.07× |
+| 2048×1152 | 12 / 4 | 1.882 | 1.469 | 1.28× | 3.178 | 2.042 | 1.56× |
+| 5120×2880 | 1 / 1 | 24.366 | 14.946 | 1.63× | 41.938 | 15.501 | 2.71× |
+| 5120×2880 | 2 / 2 | 14.845 | 9.252 | 1.60× | 25.897 | 12.661 | 2.05× |
+| 5120×2880 | 12 / 12 | 8.469 | 7.173 | 1.18× | 15.132 | 11.345 | 1.33× |
+
+默认后端线程配置 2 的 5K 纯转换是 RGB→NV12 `14.845→9.252 ms`（1.60×）、NV12→RGB `25.897→12.661 ms`（2.05×）；2K 同配置为 1.43×/2.07×。线程更多时内存带宽与调度占比上升，12 线程仍有收益但低于单线程；小图计时短且波动较明显，不拿小图单独外推吞吐。这里的倍率是纯转换，不是完整任务墙钟或 GPU 编解码吞吐，也不能与 v41 几何直传倍率相加。
+
+### 最终端到端 NVIDIA/Intel 对照
+
+[最终五轮报告](../out/v42-jpeg-production-release-5rounds/results.json)由 [jpeg_production_benchmark.py](../scripts/jpeg_production_benchmark.py) 生成：冻结 v41 CLI 为旧版、最终 v42 CLI 为当前版，真实三张准备照片、2K/5K、每尺寸 6 个合规 JPEG，目标 PNG fast 或 Q88（NVIDIA 写软件 JPEG；Intel Q88 身份路径继续走 oneVPL 表面直传（见 v41）；Auto 是当前软件参照），1/2 worker、后端 2 线程、4096 MiB、5 轮。旧 CLI SHA-256 `d18bbf3fef4bc1ade0c6ebdae81281a7f7ff426ba13305f7250d6417a350830d`，最终当前 CLI `94a1b1b404cedf4cb37fb594b4314d80361241074e4664fde316d5e3a26e1d64`。**1200/1200** 成功，EXE/输入哈希前后不变，`nvidia_baseline_current_byte_equal=true`、`intel_baseline_current_byte_equal=true`，每个构建跨轮输出字节稳定；墙钟含启动、预检、执行、独立回读、提交和退出，执行中位数是逐任务 `execute_us` 样本的中位数，双 worker 重叠不可相加。
+
+#### NVIDIA JPEG Hybrid → 软件输出
+
+| 尺寸 | 输出 | worker | v41 墙钟 ms | v42 墙钟 ms | 墙钟倍率 | v41 执行 ms | v42 执行 ms | 执行倍率 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 898.9 | 886.1 | 1.0145× | 124.24 | 121.54 | 1.0222× |
+| 2048×1152 | PNG | 2 | 594.2 | 582.6 | 1.0199× | 145.07 | 142.85 | 1.0155× |
+| 2048×1152 | JPEG Q88 | 1 | 532.5 | 522.8 | 1.0184× | 58.75 | 57.29 | 1.0255× |
+| 2048×1152 | JPEG Q88 | 2 | 411.9 | 382.8 | 1.0761× | 75.24 | 70.45 | 1.0681× |
+| 5120×2880 | PNG | 1 | 4294.7 | 4207.1 | 1.0208× | 718.81 | 705.03 | 1.0196× |
+| 5120×2880 | PNG | 2 | 2505.6 | 2482.2 | 1.0094× | 788.98 | 793.08 | 0.9948× |
+| 5120×2880 | JPEG Q88 | 1 | 1890.3 | 1787.8 | 1.0573× | 287.20 | 262.06 | 1.0959× |
+| 5120×2880 | JPEG Q88 | 2 | 1210.6 | 1107.8 | 1.0928× | 311.53 | 293.22 | 1.0625× |
+
+#### Intel oneVPL / RGB 路径 → 软件或硬件输出
+
+| 尺寸 | 输出 | worker | v41 墙钟 ms | v42 墙钟 ms | 墙钟倍率 | v41 执行 ms | v42 执行 ms | 执行倍率 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 1235.9 | 1230.9 | 1.0041× | 116.47 | 114.97 | 1.0130× |
+| 2048×1152 | PNG | 2 | 1091.5 | 1077.5 | 1.0130× | 119.62 | 118.55 | 1.0091× |
+| 2048×1152 | JPEG Q88 | 1 | 845.2 | 820.3 | 1.0303× | 43.14 | 41.25 | 1.0459× |
+| 2048×1152 | JPEG Q88 | 2 | 964.0 | 951.7 | 1.0130× | 50.07 | 48.13 | 1.0404× |
+| 5120×2880 | PNG | 1 | 5119.4 | 5105.1 | 1.0028× | 696.41 | 693.78 | 1.0038× |
+| 5120×2880 | PNG | 2 | 3308.8 | 3282.0 | 1.0082× | 697.29 | 702.62 | 0.9924× |
+| 5120×2880 | JPEG Q88 | 1 | 1792.2 | 1720.6 | 1.0416× | 182.41 | 174.76 | 1.0438× |
+| 5120×2880 | JPEG Q88 | 2 | 1441.5 | 1367.4 | 1.0542× | 191.94 | 175.14 | 1.0959× |
+
+### 解读、限制和复跑
+
+- **收益有限但可复现的是转换层。** 同二进制纯转换明确加速 1.18–2.82×（随尺寸/线程变化）；完整任务的墙钟没有同比例变化，因为原生编解码、libvips 编码、像素图操作、独立验证与进程外围仍占大头。端到端显式 NVIDIA 八组墙钟 `1.0094–1.0928×`、Intel 八组 `1.0028–1.0542×`；增益在 CPU 交接占比较高的 5K JPEG 软件重编码最明显，但 2K/PNG 的 0–2% 小变化不能全部当作稳定收益，5K PNG 双 worker 两项执行中位数约 0.7–0.8% 倒挂可能在噪声内，不挑正向子组覆盖它。全部墙钟倍率>1，也不足以宣称任何任务都提速。
+- **为什么同时测两个方向。** NVIDIA JPEG 硬解后必须把 NV12 交成 RGB 给软件输出，主要受益的是 `unpack`；Intel 的 PNG/非直传硬编以及 Q88 身份直传的独立参考解包也调用它。`pack` 用在 Intel 非直传的 RGB→NV12 硬编入口，本次生产脚本的 Intel Q88 身份 JPEG 直接 surface 硬编不走 pack，因此其端到端增益不能归给 pack；pack 的实测结论来自上表同二进制纯转换。两者都只针对 JPEG full-range BT.601，不改 HEIF/AVIF 的 limited BT.709 或任何 GPU kernel。
+- **默认不变。** 同轮 `auto` 软件参照的八组墙钟中位数为 `688.4/414.7/325.5/221.5/3401.6/1881.6/997.7/566.9 ms`，在上述对应配置中仍全部快于显式 NVIDIA/Intel；它是当前 exe 的参照而非旧/新对照，普通 Auto 路由继续软件。无新硬件格式能力、无跨厂商组合、无 GPU 缩放/高位深中间帧；真正减少 AVIF/HEVC 跨范围瓶颈仍需直接显存颜色转换并另立质量契约。
+- **证据卫生。** 首次三轮诊断 [results.json](../out/v42-jpeg-production-release-final/results.json) 也 720/720 成功并保持字节相等，但若干旧/新进程出现数百至千毫秒级偶发停顿，末组被异常放大；它只保留说明主机噪声，不能选作最终指标。正式数字全部取自五轮复验。`out/v42-jpeg-color-release.json`、`out/v42-jpeg-color-release-v2.json` 等是未绑定最终代码/未含分派字段的调试记录，不是最终证据。
+
+复跑纯转换：设 `IMAG2_JPEG_CONVERT_REPORT` 到不存在的新文件，`cargo test --offline --release -p imag2-adapters --lib hardware::jpeg_native::color::tests::jpeg_full601_conversion_comparison -- --ignored --nocapture`；对照标量时另设 `IMAG2_JPEG_COLOR_FORCE_SCALAR=1` 到另一新文件，随后在不设该变量的新进程中重跑 AVX2。报告用 create-new，不能覆盖已有证据。完整任务复跑（`NEW` 必须不存在）：`python scripts/jpeg_production_benchmark.py --baseline out/v42-base/imag2-v41.exe --baseline-intel out/v42-base/imag2-v41.exe --current target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/NEW --rounds 5`。
+
+## v41 · Intel JPEG EXIF/正交操作 oneVPL VPP 直传（2026-12-17）
+
+本机 Windows x64 release，显式 Intel JPEG 目标 Q95、后端 2 线程、4096 MiB、显式 libvips，使用 v35 三张真实照片准备语料的 2K/5K 各 6 份。每尺寸测三个变体：`identity`（无方向标签、无操作，旧/新行为应相同的对照）、`exif6`（不重编码地注入 EXIF Orientation=6）、`exif6_crop_rotate_flip`（同一方向标签，加起点 `(32,48)` 的偶数对齐裁剪、Rotate90 与水平翻转）。`workers=1/2` 各三轮，旧/新进程交替，共 **432 个任务**；每批墙钟含启动、预检、执行、独立回读、提交与退出。表中 `执行和` 是该轮逐任务 `execute_ms` 之和的中位数，不是把双 worker 重叠时间当墙钟，也不是 `single_job_execute_median_ms`。数据范围仅限本机所列照片、配置与尺寸。
+
+冻结 v39 基线为 [out/v41-base/imag2-v41base.exe](../out/v41-base/imag2-v41base.exe)，SHA-256 `506129e768103b60d8a54f1540b4a5b7ac6674e2658d19f19cc9593662d95ea1`；最终当前 CLI 为 `target/release/imag2.exe`，SHA-256 `d18bbf3fef4bc1ade0c6ebdae81281a7f7ff426ba13305f7250d6417a350830d`。**正式数据为 [最终 release 报告](../out/v41-intel-jpeg-vpp-release-final/results.json)**；输入和两 EXE 哈希前后一致，所有任务成功，每个构建/组三轮输出逐字节稳定，恒等对照旧新输出逐字节相同，两个带几何变体的旧新输出有意不同。先跑的另一份完整报告绑定较早构建、不是最终程序，仅留作历史。复跑脚本为 [intel_jpeg_vpp_benchmark.py](../scripts/intel_jpeg_vpp_benchmark.py)，摘要为 [intel_jpeg_vpp_summary.py](../scripts/intel_jpeg_vpp_summary.py)。
+
+### 改了什么
+
+v39 在零操作、恒等 EXIF 时把解码 D3D11 NV12 surface 直接交同会话 JPEG 硬编；一旦有方向标签或正交几何，旧路要 `unpack` 为 CPU RGB、完成操作、`pack` 回 NV12 再上传。v41 将严格准入的 EXIF 方向和显式裁剪/90° 旋转/镜像接到同一会话的 D3D11 VPP，处理后的显存表面直接硬编。条件是最终与中间几何均符合偶数对齐的正交规划，并与既有 libvips 计划尺寸一致；它不把 HEIF 的 limited BT.709 颜色规则套到 full-range BT.601 JPEG，也不引入缩放、调色或非正交处理。其他目标/源/厂商和失败情形不切换路线；Auto、质量参数、NVIDIA 硬解后软件编码均不变。编码后仍回读原始或 VPP 处理后的最终 NV12，由 Rust 解包作硬件解码参考，并用 `image` 完整重开输出 JPEG 作尺寸/MAE 校验；不是零回读或纯硬件吞吐承诺。
+
+### 最终旧/新同轮结果
+
+“墙钟/执行和倍率”为旧版耗时除以当前版耗时，大于 1 表示当前版更快；MAE 是 Pillow 按正确 EXIF 与显式操作生成独立参考后，对输出全图计算的最大 RGB 平均绝对误差。墙钟与执行和来自同一批记录，但覆盖范围不同。
+
+| 尺寸 | 变体 | worker | 旧墙钟 ms | 当前墙钟 ms | 墙钟倍率 | 旧执行和 ms | 当前执行和 ms | 执行和倍率 | 旧 MAE | 当前 MAE |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | identity | 1 | 861.01 | 867.27 | 0.993× | 279.82 | 281.21 | 0.995× | 1.021611 | 1.021611 |
+| 2048×1152 | exif6 | 1 | 957.55 | 924.44 | 1.036× | 375.34 | 342.49 | 1.096× | 1.019290 | 1.007989 |
+| 2048×1152 | exif6+裁剪旋转翻转 | 1 | 946.70 | 897.95 | 1.054× | 351.32 | 307.46 | 1.143× | 1.062748 | 1.056385 |
+| 2048×1152 | identity | 2 | 943.11 | 926.85 | 1.018× | 600.08 | 628.73 | 0.954× | 1.021611 | 1.021611 |
+| 2048×1152 | exif6 | 2 | 958.29 | 902.08 | 1.062× | 729.16 | 675.90 | 1.079× | 1.019290 | 1.007989 |
+| 2048×1152 | exif6+裁剪旋转翻转 | 2 | 941.09 | 952.81 | 0.988× | 671.75 | 643.36 | 1.044× | 1.062748 | 1.056385 |
+| 5120×2880 | identity | 1 | 1868.78 | 1873.79 | 0.997× | 1188.34 | 1194.43 | 0.995× | 0.456133 | 0.456133 |
+| 5120×2880 | exif6 | 1 | 2655.35 | 1992.51 | 1.333× | 1956.70 | 1303.50 | 1.501× | 0.523442 | 0.509522 |
+| 5120×2880 | exif6+裁剪旋转翻转 | 1 | 2579.07 | 1874.73 | 1.376× | 1887.44 | 1171.17 | 1.612× | 0.479651 | 0.465644 |
+| 5120×2880 | identity | 2 | 1499.86 | 1504.05 | 0.997× | 1536.37 | 1540.22 | 0.998× | 0.456133 | 0.456133 |
+| 5120×2880 | exif6 | 2 | 1990.79 | 1609.94 | 1.237× | 2296.33 | 1658.80 | 1.384× | 0.523442 | 0.509522 |
+| 5120×2880 | exif6+裁剪旋转翻转 | 2 | 1941.05 | 1503.19 | 1.291× | 2236.26 | 1534.01 | 1.458× | 0.479651 | 0.465644 |
+
+### 结论与边界
+
+- **几何直传明确减少执行工作。** 八个带几何组的执行和全部高于 1，范围 **1.044–1.612×**；最大收益在 5K：四组墙钟 **1.237–1.376×**、执行和 **1.384–1.612×**。这是对应任务的实测改善，不把不同组百分比相加，也不从执行和比例直接推算墙钟比例。
+- **完整墙钟有混合结果。** 八个带几何组中七组墙钟为 **1.036–1.376×**；2K 双 worker 的组合操作是 **0.988×**，执行和仍为 1.044×，完整墙钟还含进程外围和并发调度开销，本轮未做细阶段归因。2K 单 worker 的墙钟倍率 `1.036×/1.054×` 以及 2K 双 worker `exif6` 的 `1.062×` 只作本次样本结果，不能保证小图或任意 worker 组合都提速。恒等对照墙钟 `0.993–1.018×`、执行和 `0.954–0.998×` 属未改路径的波动，四组方向并不一致，不挑单组当作收益。
+- **颜色与保真。** 八个带几何组的 Pillow 全图最大 RGB MAE 在 current 为 2K `1.008–1.056`、5K `0.466–0.510`，略低于旧路（2K `1.019–1.063`、5K `0.480–0.523`）；最大单像素差也略有下降（2K 方向 22→13、组合 22→20；5K 方向 20→10、组合 18→14，双 worker 同值）。这是相对独立参考的误差，不是等码率/等主观画质声明；Q95 两侧相同，输出仍是有损重编码，因而既不是无损也不是自动代表任何使用场景都更好。恒等对照的 MAE 与单像素最大差完全一致。
+- **非 Auto 承诺。** 这组显式 Intel 对照没有重新跑 Auto，因此不据本轮数字重排 Auto 路由；普通 Auto JPEG 仍是软件，NVIDIA JPEG 仍是混合/软件编码输出，v40 的硬件 JPEG→AVIF/HEIC 负结果原样保留。新直传只覆盖全部 EXIF 方向和偶数对齐的裁剪/90° 旋转/翻转，未覆盖缩放、调色、异尺寸显存缩放、高位深、跨厂商解码/编码或独立后端选择。
+
+复跑命令（`NEW` 必须不存在）：`python scripts/intel_jpeg_vpp_benchmark.py --baseline out/v41-base/imag2-v41base.exe --current target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/NEW --rounds 3 --workers 1 2`。脚本以 create-new 保护证据，并要求输入/EXE 不变、每构建跨轮字节稳定、恒等旧新字节相同，以及输出尺寸、直传方法串和 Pillow 颜色门禁；几何变体的旧新字节有意不同。查看表时可运行 `python scripts/intel_jpeg_vpp_summary.py out/NEW/results.json`。
+
+## v40 未合入 · 硬件 JPEG 解码接 AVIF/HEIC 硬编的负结果（2026-12-17）
+
+候选把严格 baseline420 JPEG 经同厂商硬件 JPEG 解码到 RGB，再由既有 NVIDIA/Intel AVIF/HEIC 硬编；冻结 v39 CLI（`24583fe251df48fd29942b94e6d51343b841201dc7114afab5004f31aa42c6e2`）为基线，[归档候选 CLI](../out/v40-negative-experiment/imag2-v40-candidate.exe)（`e1ce9181df4fc76a94f931c67e273b17fd9d13d852fba8dffdc92c5f48b1ca0e`）为实验版。相同真实三照片、2K/5K、每批6图、两文件worker档、后端2线程、4096 MiB、rounds=3，含 AVIF/HEIC ×NVIDIA/Intel 两显式后端；每新进程墙钟含启动/预检/执行/独立回读/提交/退出，热执行是逐任务 `execute_ms` 中位数。脚本为归档的 `out/v40-negative-experiment/scripts/jpeg_to_hardware_benchmark.py`，正式原始数据 [results.json](../out/v40-jpeg-hw-release/results.json)，**576/576** 成功、语料与两 EXE 前后哈希未变。下表是实验版/基线的倍率，大于1才是候选更快：
+
+| 尺寸 | 目标 | worker | NVIDIA 墙钟 | Intel 墙钟 | NVIDIA 热执行 | Intel 热执行 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | AVIF | 1 | 0.983× | 0.953× | 0.954× | 0.971× |
+| 2048×1152 | AVIF | 2 | 0.949× | 0.987× | 0.900× | 0.949× |
+| 2048×1152 | HEIC | 1 | 0.957× | 0.969× | 0.942× | 0.961× |
+| 2048×1152 | HEIC | 2 | 0.942× | 0.987× | 0.927× | 0.983× |
+| 5120×2880 | AVIF | 1 | 0.880× | 0.847× | 0.884× | 0.912× |
+| 5120×2880 | AVIF | 2 | 0.861× | 0.925× | 0.859× | 0.936× |
+| 5120×2880 | HEIC | 1 | 0.896× | 0.893× | 0.904× | 0.934× |
+| 5120×2880 | HEIC | 2 | 0.898× | **1.126×** | 0.912× | **1.057×** |
+
+完整墙钟总范围 `0.847–1.126×`；**15/16 组低于1**，只有5K Intel HEIC双worker正向，2K全部回退。两轮预试中曾出现的其他正向单轮子组未在正式三轮复现，不作为结论。AVIF 的288个输出由Pillow相对源软件JPEG解码做gross颜色检查，全部通过 MAE≤12，总MAE范围 `1.182–1.539`、最大像素差31；HEIC无Pillow读取器，采用生产独立libheif/libde265完整解码，非等码率画质评分。说明：实验脚本初版把稳定哈希包装记录直接与哈希表比较，使原始报告内嵌的 `byte_stability` 全为false；[stability-corrected.json](../out/v40-jpeg-hw-release/stability-corrected.json)由原始每轮 `output_hashes` 重算，16组各构建三轮均逐字节稳定、旧/新有意不同，仅取代该派生字段，未改计时。负结果与不采用决定见 [交接](../HANDOFF.md)。
+
+## v39 · Intel JPEG 解码 D3D11 NV12 直传同会话硬编（2026-12-17）
+
+Windows x64 release、后端 2 线程、4096 MiB、与 v38 相同的三照片准备语料和显式 libvips。每个新进程处理每尺寸 6 个 JPEG（3 张 × 2 份），导出 PNG 或 Q88 JPEG。墙钟含启动、预检、执行、独立回读、提交和退出；`execute_ms` 是每任务热执行中位数，重叠 worker 不可相加。本机对比范围为所列样本/配置；Pillow 全图 MAE 是相对源 JPEG 软件解码的颜色/保真门禁，不是等码率或主观画质评分。
+
+### 改了什么、为什么
+
+v38 的 Intel JPEG→JPEG 走硬解到 NV12、CPU `unpack` 为 RGB、CPU `pack` 回 NV12、上传硬编，再完整重开输出并对照硬件解码 RGB。v39 对 **JPEG 源、JPEG 目标、零像素操作、EXIF 恒等方向** 的身份像素子集，把 oneVPL 解码的 D3D11 NV12 surface 直接送入同一会话的 JPEG 硬编；只有这条路径在编码前不做主机 RGB/NV12 往返。原生输出同时返回原始解码 NV12，Rust 解包后作为旧路相同的硬件解码参照；输出仍用 `image` 完整重开并全图比较。质量参数、Auto 路由、其他格式/方向/操作和显式硬件失败不回退的规则均未改。
+
+冻结的 v38 源码与可执行文件在 [out/v39-base](../out/v39-base/)（CLI SHA-256 `613d943d7151733de468912619deceb62ae21a1ba368b220c3670cf7ddfadede`）。最终 release CLI 为 `24583fe251df48fd29942b94e6d51343b841201dc7114afab5004f31aa42c6e2`（9,126,400 B），报告记录同一哈希；**正式报告为 [v39 最终 binary 直传对照](../out/v39-direct-benchmark-final/results.json)**。旧/当前 Intel 指向两个不同构建，因此 Intel 旧新输出**有意不同**、报告 `intel_baseline_current_byte_equal=false`；脚本仍要求每个构建在三轮各批输出字节稳定，并保留独立图像尺寸/颜色门禁。**720/720** 任务成功、语料及可执行文件哈希前后未变。先用默认字节相等校验的 [v39-direct-benchmark](../out/v39-direct-benchmark/) 无完整 `results.json`，是发现旧要求不适用于有意改变像素管线的中断试跑；[非最终 CLI 构建的完整首跑 v2](../out/v39-direct-benchmark-v2/results.json) 保留作历史。两者均不计正式数字，因为标准同时构建 CLI/桌面后的最终 CLI 哈希和性能略变（尤其 2K），与 v38 的构建哈希教训一致。
+
+### Intel 旧新版同轮对照
+
+| 尺寸 | 输出 | worker | v38 Intel 墙钟 ms | v39 Intel 墙钟 ms | 旧/新 | v38 热执行 ms | v39 热执行 ms | 热执行降幅 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 1253.41 | 1256.07 | 0.998× | 120.12 | 117.72 | 约噪声 |
+| 2048×1152 | PNG | 2 | 1089.04 | 1074.09 | 1.014× | 120.49 | 120.31 | 约噪声 |
+| 2048×1152 | JPEG | 1 | 917.47 | 846.66 | 1.084× | 54.17 | 42.65 | 21.3% |
+| 2048×1152 | JPEG | 2 | 952.43 | 932.73 | 1.021× | 57.32 | 47.22 | 17.6% |
+| 5120×2880 | PNG | 1 | 5119.36 | 5126.08 | 0.999× | 697.42 | 704.72 | 约噪声 |
+| 5120×2880 | PNG | 2 | 3308.83 | 3335.30 | 0.992× | 693.36 | 708.90 | 约噪声 |
+| 5120×2880 | JPEG | 1 | 2155.68 | 1779.12 | 1.212× | 246.72 | 180.19 | 27.0% |
+| 5120×2880 | JPEG | 2 | 1681.77 | 1445.94 | 1.163× | 254.61 | 191.27 | 24.9% |
+
+四组 JPEG 的 Intel 热执行中位数均下降 **17.6–27.0%**，对应完整墙钟分别 `1.084×/1.021×/1.212×/1.163×`。2K 双 worker 的墙钟 2.1% 接近噪声；未改的 PNG 热执行约 `−2.0%` 到 `+2.2%`、墙钟 `0.992–1.014×`，同一轮未改路径的 NVIDIA 两版墙钟也有最高约 5.4% 的参考波动（报告是 v38/v39 两个构建，路径逻辑未改），因此只把反复一致的热执行下降和 5K 两组两位数的墙钟改善作为结论，不把 PNG 或全部小幅墙钟当收益。Auto 软件在这八组按完整墙钟仍全部更快，例如 5K JPEG 双 worker 为 `566.82 ms` 对 Intel `1445.94 ms`；显式 Intel 继续是按需选择，普通 Auto JPEG 保持软件。v38 中旧的 `7.5–13.5%` 来自同一 v38 未初始化输出优化轮，不能与本次直传收益相加成跨版本总倍数。
+
+### 独立颜色/保真检查
+
+Pillow 全图相对准备语料（源 JPEG 的软件解码 RGB）门禁与 v38 脚本口径相同，v39 对 Intel JPEG 输出计算的 MAE 分布如下；原始逐任务数据存于报告 `runs`：
+
+| 尺寸 | v38 平均 RGB MAE | v39 平均 RGB MAE | v38 最大 | v39 最大 |
+| --- | ---: | ---: | ---: | ---: |
+| 2048×1152 | 0.05909 | 0.01048 | 0.11616 | 0.01569 |
+| 5120×2880 | 0.04024 | 0.00902 | 0.07192 | 0.01161 |
+
+新路线避免把解码 NV12 转 RGB 后又量化/重采样回 NV12，因此 Q88 输出对原始软件解码的差异更小；这表示与旧路不同、保真度更高，不表示无损、同码率或必然更适合所有用途。旧/新 Intel 输出字节有意不同，基准脚本只在显式 `--allow-intel-byte-change` 时放宽旧/新必须相等，默认行为不变；每个版本自身仍须跨批次逐字节稳定。报告 `verification.method` 同时记录直接 D3D11 NV12 表面、无编码前主机往返、`image` 独立完整回开及 `NV12 unpacked in Rust` 参考。
+
+复跑：`python -B scripts/jpeg_production_benchmark.py --baseline out/v39-base/imag2-v38.exe --baseline-intel out/v39-base/imag2-v38.exe --current target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/NEW --rounds 3 --allow-intel-byte-change`。`NEW` 必须不存在；仍用 `python -B scripts/jpeg_production_summary.py RESULTS.json` 生成摘要。测试见 [Intel JPEG 应用集成](../crates/imag2-app/tests/intel_jpeg.rs) 与 [原生会话测试](../crates/imag2-adapters/src/hardware/jpeg_session_tests.rs)。
+
+## v38 · Intel JPEG 多槽会话与按需初始化输出（2026-12-17）
+
+Windows x64 release、后端 2 线程、4096 MiB、同一显式 libvips 与 v37 三照片准备语料。每尺寸 6 个 JPEG（3 张照片 × 2 份），每个新 CLI 进程处理一批；输出 PNG 或 q88 软件重编码 JPEG。墙钟含启动、预检、执行、独立回读、提交和退出；`execute_ms` 是每任务热执行中位数，重叠 worker 不可相加。Pillow 全图比较仅作 gross 颜色错误门禁，不是等画质/码率或纯硬件吞吐对比。本轮无新依赖，Auto 的普通 JPEG 仍先走软件。
+
+### 只扩 Intel 空闲会话槽：有保留生命周期收益，但完整墙钟不稳定
+
+冻结 v37 为基线，只把 `native/intel.cpp` 的一条空闲槽改为至多四条独占槽，再与旧版按轮换顺序各跑三批。共 **720/720** 成功；旧新 NVIDIA、旧新 Intel 输出哈希一致，准备语料与可执行文件前后未变。报告见 [仅扩池 release 对照](../out/v38-intel-pool-benchmark/results.json)，旧 EXE SHA-256 `813e5345671c60d4a2e01f79581e7949a6a97bda4d574316a4d5876a36ed85b3`，仅扩池 EXE `62ea9694e63ab7baf42fe45cfff8292ad250d3e0fc78077f87974136605782e0`。
+
+| 尺寸 | 输出 | worker | v37 Intel 墙钟 ms | 仅扩池 Intel 墙钟 ms | 旧/新 | v37 热执行 ms | 仅扩池热执行 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 1294.66 | 1260.28 | 1.027× | 119.89 | 119.50 |
+| 2048×1152 | PNG | 2 | 1116.09 | 1106.53 | 1.009× | 123.10 | 123.64 |
+| 2048×1152 | JPEG | 1 | 987.11 | 959.91 | 1.028× | 60.85 | 61.50 |
+| 2048×1152 | JPEG | 2 | 995.82 | 996.01 | 1.000× | 73.34 | 66.40 |
+| 5120×2880 | PNG | 1 | 5134.26 | 5074.38 | 1.012× | 692.95 | 698.32 |
+| 5120×2880 | PNG | 2 | 3307.84 | 3310.13 | 0.999× | 767.22 | 704.66 |
+| 5120×2880 | JPEG | 1 | 2312.81 | 2322.18 | 0.996× | 273.82 | 273.91 |
+| 5120×2880 | JPEG | 2 | 1859.16 | 1804.02 | 1.031× | 299.83 | 290.62 |
+
+双 worker 的 2K JPEG 与 5K PNG/JPEG 热执行中位数分别下降 9.5%、8.1%、3.1%，但墙钟只在部分组显示 1–3% 变化，其余在噪声范围；单 worker 未见普遍改善。因而只确认“两个并发借用者实际保留两个槽、逐图组件仍关闭、输出逐字节不变”，不把四槽当吞吐保证。后续若要继续压 Intel 生命周期，需先补细阶段跟踪；不按并发数继续盲目扩槽。
+
+### 再加上按需初始化原生输出：JPEG 编码热路径收益明确，墙钟范围有限
+
+随后将 Intel JPEG 原生输出的整块零初始化改为 `MaybeUninit<u8>` 有界分配，原生成功返回并校验写入长度后才建立初始化前缀；输入校验/预算/取消/失败路径不变。将仅扩池二进制保存为基线，以相同 720 项方法复跑。首次候选构建的[测量结果](../out/v38-final-benchmark/results.json)保留作历史；同时构建 CLI 与桌面后的最终发布验证二进制哈希不同，遂用最终二进制在新目录完整复跑。**正式采用 [最终 v38 release 复验](../out/v38-final-benchmark-verified/results.json)**，当前 EXE SHA-256 `613d943d7151733de468912619deceb62ae21a1ba368b220c3670cf7ddfadede`。**720/720** 成功，v37/仅扩池轮/最终版的 Intel 输出按语料与目标哈希一致（最终对照直接核对 `intel_baseline_current_byte_equal=true`）；准备语料和 EXE 前后未变。最终报告中 NVIDIA 旧/当前两路实际指向同一个仅扩池 EXE，其墙钟变动 `0.14–3.03%`，提供了本次进程/调度噪声的实测参照，不把 `<3%` 的非一致波动都当成优化收益。
+
+| 尺寸 | 输出 | worker | 仅扩池 Intel 墙钟 ms | v38 Intel 墙钟 ms | 旧/新 | 仅扩池热执行 ms | v38 热执行 ms | 热执行降幅 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 1236.83 | 1237.34 | 1.000× | 117.62 | 116.79 | 0.7% |
+| 2048×1152 | PNG | 2 | 1100.87 | 1086.39 | 1.013× | 122.27 | 121.87 | 0.3% |
+| 2048×1152 | JPEG | 1 | 937.06 | 893.87 | 1.048× | 58.82 | 54.40 | 7.5% |
+| 2048×1152 | JPEG | 2 | 959.11 | 935.62 | 1.025× | 67.78 | 58.63 | 13.5% |
+| 5120×2880 | PNG | 1 | 5138.92 | 5132.23 | 1.001× | 697.90 | 700.29 | −0.3% |
+| 5120×2880 | PNG | 2 | 3300.32 | 3275.68 | 1.008× | 701.64 | 698.31 | 0.5% |
+| 5120×2880 | JPEG | 1 | 2317.59 | 2137.66 | 1.084× | 273.11 | 243.78 | 10.7% |
+| 5120×2880 | JPEG | 2 | 1820.17 | 1687.44 | 1.079× | 289.23 | 251.13 | 13.2% |
+
+JPEG 目标要执行 Intel 硬件编码，省去的是最坏编码输出容量的前置清零（2K 容量约 18 MiB、5K 约 112 MiB，实际输出远短于容量）；PNG 目标仅硬解，只省去 NV12 随宿主输出前的清零，故四组 JPEG 热执行中位数下降 7.5–13.5%、完整墙钟均改善 1.025–1.084×；PNG 热执行及墙钟变化约在 −0.3–1.3%，不当作稳定优化。Auto 软件在最终同轮八组墙钟仍全部更快（例如 2K PNG 双 worker 410.56 ms 对 Intel 1086.39；5K JPEG 双 worker 567.36 ms 对 1687.44），因此默认 Auto JPEG 路由不改。报告保留全部逐任务墙钟、执行时间、Pillow MAE 与哈希，不把中位数或不同尺寸结果外推为通用保证。
+
+### JPEG 扩展名与复跑
+
+v38 统一 `.jpg/.jpeg/.jpe/.jif/.jfi/.jfif`（大小写不敏感）仅用于文件名路由，解码仍严格核对签名和完整 baseline420 profile，Auto 不因此启用硬件。最终二进制复验 `out/v38-alias-check/verified-run/report.json`：同一 512×288 源经 Intel 解码到 PNG，四个别名与 `.jpg` 对照共 5/5 成功，五份输出 SHA-256 均为 `f27e7907964ee7e6d2d0c6d3357f7cd205b17ca0a44a93a576f07d208b219c7c`；同目录 `report-nvidia.json`：`.jfif` 经 NVIDIA Hybrid 解码，报告 `nvidia-jpeg` 且输出同一 SHA-256。此前候选二进制的 `run2` 报告与别名验收前同名输出碰撞试跑保留为历史，不计入正式结果。
+
+复跑仅扩池轮：`python -B scripts/jpeg_production_benchmark.py --baseline out/v38-base/imag2-v37.exe --baseline-intel out/v38-base/imag2-v37.exe --current out/v38-pool-only/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/new-v38-pool --rounds 3`。复跑最终轮：将 `--baseline`、`--baseline-intel` 都指向 `out/v38-pool-only/imag2.exe`，`--current` 指向最终 release EXE，并换新 `--out`。`--baseline-intel` 是 v38 新增的可选第五路；摘要仍用 `python -B scripts/jpeg_production_summary.py RESULTS.json`，Intel 旧/新表独立于既有 NVIDIA 表。所有输出目录必须不存在，脚本拒绝覆盖已有证据。
+
+## v37 · NVIDIA JPEG 分阶段测量与 primary context 复用（2026-12-17）
+
+Windows x64 release，RTX 5060，后端 2 线程。先保存 v36 基线，再以同一严格生产流程测量；该轮不安装依赖、不改变输出质量参数或 Auto 路由。性能结论只适用于本机样本与所列配置。
+
+### 文件到处理后 RGB8 的解码阶段
+
+三张准备好的真实照片 JPEG（artistpoint、leopard、Shanghai；2K/5K），每尺寸 3 张。热进程内每种后端预热，5 轮交替排名，数值为 5 轮中位数。计时含文件读取/头部检查、完整原生调用、主机全范围 BT.601 NV12→RGB8 和 libvips 像素交接；不含预检、编码、独立回读或提交。加计时入口的输出与未加计时的生产输出逐字节相同；每次完整 RGB 图像相对独立 image JPEG 软件解码的 MAE ≤ 3（仅作 gross 错误门禁）。
+
+- [v36 冷上下文逐图生命周期报告](../out/v37-jpeg-stages-release.json) → [v37 复用报告](../out/v37-jpeg-stages-reuse-release-v2.json)。v36 每次解码仍加载模块、retain primary context、释放并卸载；v37 复用进程内一个有界 primary context，仍逐图创建/销毁 parser、decoder、surface 与 lock。
+
+| 照片 | 尺寸 | v36 NVIDIA ms | v37 NVIDIA ms | 旧/新 |
+| --- | --- | ---: | ---: | ---: |
+| artistpoint | 2048×1152 | 111.716 | 35.465 | 3.15× |
+| leopard | 2048×1152 | 110.699 | 32.806 | 3.37× |
+| Shanghai | 2048×1152 | 105.055 | 31.300 | 3.36× |
+| artistpoint | 5120×2880 | 230.814 | 156.011 | 1.48× |
+| leopard | 5120×2880 | 226.110 | 166.447 | 1.36× |
+| Shanghai | 5120×2880 | 214.834 | 152.705 | 1.41× |
+
+阶段差值显示了收益来源：v36 中 `init_context_lock` 为 58.569–63.106 ms，v37 约 0.038–0.040 ms；清理阶段（v36 还包括模块卸载与 primary-context release）从 18.360–28.400 ms 降到 4.099–13.686 ms。NV12 拷回约 1–7 ms，CPU RGB 转换与 libvips 像素交接仍占显著时间；v37 未做 parser 池化、GPU 像素处理或软件回读复用。同轮 Intel 参考值有较大波动，不用于本次跨厂商快慢结论；完整生产批次见下节。
+
+复跑分阶段：设置 `IMAG2_JPEG_PERF_INPUT` 为待测 JPEG 的系统路径分隔符列表、`IMAG2_JPEG_PERF_REPORT` 为新 JSON 路径，然后 `cargo test --offline --release -p imag2-adapters --lib jpeg_decode_stage_comparison -- --ignored --nocapture --test-threads=1`。摘要：`python -B scripts/jpeg_stage_summary.py REPORT.json`。
+
+### 完整生产批次与 Auto 软件对照
+
+同一准备语料，每尺寸 6 个 JPEG（3 张照片 × 2 份），每个新 CLI 进程处理 6 项。旧版 NVIDIA、当前 NVIDIA、Intel、Auto 四路顺序每轮轮换，每组 3 个新进程取**完整墙钟中位数**（含启动、预检、执行、独立回读验证、提交、退出），后端 2 线程、4096 MiB、共同显式 libvips。完整命令/逐任务数据在 [v37 实际验收报告](../out/v37-jpeg-production-release-v2/results.json)。
+
+| 尺寸 | 输出 | 文件 worker | v36 NVIDIA ms | v37 NVIDIA ms | 旧/新 | v37 Auto 软件 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2048×1152 | PNG | 1 | 1396.48 | 912.86 | 1.53× | 693.80 |
+| 2048×1152 | PNG | 2 | 814.34 | 594.12 | 1.37× | 412.34 |
+| 2048×1152 | q88 JPEG（软件重编码） | 1 | 1031.98 | 544.43 | 1.90× | 324.72 |
+| 2048×1152 | q88 JPEG（软件重编码） | 2 | 613.06 | 396.44 | 1.55× | 221.23 |
+| 5120×2880 | PNG | 1 | 4851.33 | 4347.10 | 1.12× | 3485.29 |
+| 5120×2880 | PNG | 2 | 2692.31 | 2475.57 | 1.09× | 1915.84 |
+| 5120×2880 | q88 JPEG（软件重编码） | 1 | 2369.36 | 1907.96 | 1.24× | 1018.14 |
+| 5120×2880 | q88 JPEG（软件重编码） | 2 | 1401.64 | 1143.32 | 1.23× | 575.99 |
+
+共 **576/576** 个任务成功：8 组 × 4 路 × 3 轮 × 6 项。旧/新 NVIDIA 按组核对全部输出 SHA-256 一致，准备语料与可执行文件前后哈希一致。Pillow 独立全图检查最大 RGB MAE：2K PNG `0.633735`、软件重编码 JPEG `0.124775`；5K PNG `0.458767`、软件重编码 JPEG `0.097332`。这些是颜色错误门禁，不是等画质、等码率或纯硬件吞吐比较。每进程预检探针已经暖过生产 context，因此报告中的第 1 个任务同样受益；整进程墙钟仍计入这一次初始化。逐任务热执行中位数和首任务数据保留在原始报告。
+
+结论：复用消除了每图约 60–80 ms 的生命周期成本，整进程墙钟改善随尺寸/目标编码/worker 而变化（实测 1.09–1.90×）。2K 收益更明显；5K PNG 的软件编码与独立回读占比较大，因此墙钟改善较小。Auto 在全部八组仍然更快，默认软件 JPEG 路由不变；显式 NVIDIA 仍须按需选择，无跨厂商自动回退。首次因把旧 EXE 移动到基线目录导致缺少相邻运行库而失败，[失败目录](../out/v37-jpeg-production-release/)保留；脚本改为两侧显式绑定同一 `--vips-library` 后全部通过。首次失败不纳入结果。
+
+复跑：`python -B scripts/jpeg_production_benchmark.py --baseline out/v37-base/imag2-v36.exe --current target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/new-production-comparison --rounds 3`。目录必须新建；用 `--baseline` 指向另一旧版 EXE 可复验其他版本。摘要脚本为 `scripts/jpeg_production_summary.py`。另有一份[上下文复用摊销模型的 Symbolica 推导](../out/v37-reuse-model.txt)，仅作方向说明，不是性能验证。
+
+## v36 · NVIDIA JPEG Hybrid 生产验收（2026-12-17）
+
+v36 本身不是吞吐对照：当时 NVIDIA JPEG 生产接口每次调用仍独立加载模块和上下文；v37 已改为有界 primary-context 复用，见上节。以下只记录本机 RTX 5060、Windows x64 release 的正确性与验收范围，不把单次报告耗时当作加速结论。
+
+- [CLI 验收](../out/v36-nvidia-jpeg-cli-final/results.json)：`examples/nvidia-jpeg.json` 在同一新进程中对 512×320 源 JPEG 输出 PNG 与软件重编码 JPEG。两者均报告 `backend=nvidia-jpeg`；PNG 方法含 `NVIDIA JPEG Hybrid (CUDA+CPU) decode`，JPEG 方法还含 `libvips software JPEG encode`。Pillow 独立读取相对源 JPEG 的 RGB：PNG MAE `0.021659`、最大差 3；JPEG MAE `0.453280`、最大差 3。`doctor --gpu` 报告 NVIDIA JPEG `available=true`、`decode: verified`、`encode: unsupported`。报告单任务 `execute_ms` 为 PNG 99 ms、JPEG 96 ms，排除预检与首次探测，仅作可审计单次记录。
+- [真实照片验收](../out/v36-nvidia-jpeg-photos-final/results.json)：v35 准备语料中的 artistpoint、leopard、Shanghai 三张真实照片，各生成 2K/5K JPEG 与相同两份副本，组成两个目录（每目录 6 个 JPEG）。使用同生产工作流、2 文件 worker、4096 MiB，共 24 个分支（12 个 PNG、12 个软件重编码 JPEG）全部成功；所有输出报告后端为 `nvidia-jpeg` 且不含 Intel 标记。Pillow 独立全图比较相对准备语料 JPEG 的软件解码：PNG 输出最大 RGB MAE `0.633735`；libvips 输出 JPEG 最大 MAE `0.124775`。这些是 gross 颜色错误门禁，不代表等画质压缩效率。2K 逐任务 `execute_ms` 范围 PNG 182–229 ms、JPEG 78–157 ms；5K PNG 611–879 ms、JPEG 317–416 ms，计入了各分支的转换、编码与独立回读，worker 时间可重叠，不求和当墙钟，也不作为 Auto 软件路径性能结论。
+- 复跑：`python -B scripts/nvidia_jpeg_acceptance.py --exe target/release/imag2.exe --out out/new-nvidia-cli`；真实照片：`python -B scripts/nvidia_jpeg_photos.py --exe target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/new-nvidia-photos --workers 2 --memory-mb 4096`。输出目录必须新建；脚本记录并确认源/准备语料/可执行文件未改动，拒绝已有证据覆盖。
+
+## v35 · JPEG 并行颜色转换与真实照片（2026-12-17）
+
+Windows x64 release，JPEG full-range BT.601整数矩阵和UV 2×2盒式取整保持v34语义。[纯转换报告](../out/v35-jpeg-convert-release.json)包含目标分配/清零、线程启动/汇合，排除硬件、IO及计时外逐字节核对；每配置预热1次、交替顺序5轮，中位数如下。
+
+| 尺寸 | 请求/实际worker | RGB→NV12 ms | NV12→RGB ms |
+| --- | --- | ---: | ---: |
+| 512×320 | 1/1 | 0.271 | 0.506 |
+| 2048×1152 | 1/1 | 3.981 | 7.130 |
+| 2048×1152 | 2/2 | 2.600 | 4.528 |
+| 2048×1152 | 12/4 | 1.933 | 3.338 |
+| 5120×2880 | 1/1 | 24.241 | 42.882 |
+| 5120×2880 | 2/2 | 15.164 | 26.843 |
+| 5120×2880 | 12/12 | 9.634 | 17.268 |
+
+复跑：设置`IMAG2_JPEG_CONVERT_REPORT`为新JSON路径后，运行`cargo test --offline --release -p imag2-adapters --lib jpeg_full601_conversion_comparison -- --ignored --nocapture --test-threads=1`。小于1Mi像素保持串行；线程数包括调用线程，受行数及每worker至少512Ki像素限制，无额外整图副本。测试另外用非整带尺寸、饱和边界、伪随机RGB/任意NV12对照冻结标量公式。
+
+真实照片取artistpoint、leopard、Shanghai三张不同原5K JXL，经软件libjxl导出后检查真实5120×2880尺寸，生成2K/5K干净RGB PNG及Pillow baseline420 Q88 JPEG，每张2份共6任务/批。所有源与EXE记录SHA-256；元数据剥离。Intel新旧及Auto软件每组3个新进程，三者顺序轮换，后端2线程、4096MiB，保留OS缓存，统计全部任务，不剔除首张。下表为每批**进程完整墙钟中位数**，含启动/预检/提交/退出，单位ms；引擎运行时间和逐项execute p50/p95另存[1/2worker报告](../out/v35-jpeg-photos-release-v2/results.json)及[4worker报告](../out/v35-jpeg-photos-release-w4/results.json)。
+
+| 尺寸 | 文件worker | 任务 | v34 Intel ms | v35 Intel ms | v35 Auto软件 ms |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 2048×1152 | 1 | PNG→JPEG | 1161.12 | 1153.70 | 467.01 |
+| 2048×1152 | 1 | JPEG→PNG | 1326.56 | 1318.36 | 721.82 |
+| 2048×1152 | 2 | PNG→JPEG | 1065.74 | 1017.02 | 293.93 |
+| 2048×1152 | 2 | JPEG→PNG | 1130.82 | 1136.23 | 429.61 |
+| 2048×1152 | 4 | PNG→JPEG | 1363.41 | 1382.19 | 221.76 |
+| 2048×1152 | 4 | JPEG→PNG | 1433.62 | 1403.91 | 326.86 |
+| 5120×2880 | 1 | PNG→JPEG | 4794.76 | 5186.33 | 2302.04 |
+| 5120×2880 | 1 | JPEG→PNG | 5449.83 | 5344.85 | 3791.32 |
+| 5120×2880 | 2 | PNG→JPEG | 2458.16 | 2463.58 | 1272.40 |
+| 5120×2880 | 2 | JPEG→PNG | 2978.64 | 3240.02 | 2102.62 |
+| 5120×2880 | 4 | PNG→JPEG | 2412.14 | 2747.23 | 823.75 |
+| 5120×2880 | 4 | JPEG→PNG | 2810.17 | 2780.08 | 1316.64 |
+
+共648任务成功，新旧Intel在版本/轮次/worker配置间所有输出文件逐字节哈希相同，源与EXE未变。Pillow独立抽样RGB MAE范围0.2611–3.6345，仅用于明显色彩错误门禁，不能作为等画质编码器比较。转换本身有收益，但整批墙钟没有稳定的普遍提速，部分配置回退；不根据这组结果改Auto。2K的Intel 4worker墙钟反而劣于2worker，与单槽idle池下并发冷会话开销相容，但本轮没有分阶段跟踪，不把原因当作已证明。单项执行有重叠，不能相加当墙钟。
+
+复跑[脚本](../scripts/intel_jpeg_photos.py)：`python -B scripts/intel_jpeg_photos.py --baseline out/v35-base/imag2-v34.exe --current target/release/imag2.exe --prepared out/v35-jpeg-photos-prepared-v2 --out out/new-photo-comparison --workers 1 2 4 --rounds 3 --memory-mb 4096`。目录须新建。首次发现历史PNG名称含5K而真实只有2048×1152，尺寸门禁正确拒绝；另一次Pillow JPEG没有`n_frames`属性导致脚本失败，已按单帧兼容修正。失败目录保留，不纳入结果。
+
+## v34 · Intel JPEG 会话复用（2026-12-17）
+
+Windows x64 release，Intel oneVPL 硬件，后端2线程，单worker，2048 MiB，同一libvips All 8.19。每种尺寸/方向/版本启动3个新进程，每批7张同源合成RGB渐变，旧/新版交替先后；CPU Auto另作参照。执行热中位数来自各批第2–7张，共18个样本，使用微秒字段聚合。计时包含转换、编码和独立完整回读，排除规划、提交、进程启动/退出；各批完整墙钟、首张与逐张执行数字均保存在[报告](../out/v34-jpeg-session-release-verified/results.json)。
+
+| 尺寸 | 任务 | v33 每次新会话 ms | v34 复用 ms | 旧/新 | Auto软件 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 512×320 | PNG→JPEG Q88 | 394.540 | 13.460 | 29.31× | 9.165 |
+| 512×320 | JPEG→PNG | 414.144 | 18.019 | 22.98× | 14.407 |
+| 2048×1152 | PNG→JPEG Q88 | 442.152 | 46.895 | 9.43× | 26.521 |
+| 2048×1152 | JPEG→PNG | 498.569 | 62.539 | 7.97× | 43.489 |
+
+新旧硬件路径每个输出SHA-256一致、输入未变，共252个成功任务（含CPU参照）。这些是合成图的端到端执行耗时，不能当作纯编码硬件吞吐；不同JPEG软件编码器、色度插值和质量映射也不能直接等画质比较。主要结论是反复建立硬件会话的成本已大幅降低；这组样本仍适合Auto软件路线。首次探针可暖会话池，进程冷启动成本不能从热中位数推算。
+
+复跑：`python -B scripts/intel_jpeg_sessions.py --baseline out/v34-base/imag2-v33.exe --current target/release/imag2.exe --out out/new-session-comparison`。输出必须为新目录；脚本用绝对路径让移动后的旧EXE与新EXE加载相同libvips，并记录可执行文件SHA-256。最初缺少显式libvips的失败证据保留在 `out/v34-jpeg-session-release/`，不纳入性能结果。专项会话测试另覆盖JPEG与AV1/HEVC 8/10位交替、原生解码失败后恢复、双worker变尺寸并发；不以测试耗时作为基准。
+
 ## v23 · WebP、PNG 和实窗列表延迟（2026-12-15）
 
 ### 桌面实窗

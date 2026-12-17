@@ -1,0 +1,15 @@
+{
+  "schema_version": 4,
+  "name": "NVIDIA JPEG Hybrid · hardware decode + libvips software encode",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"png","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"png","compression":"fast"},
+      "metadata":"strip","color":"unmanaged","backend":"nvidia","naming":"{stem}_nvidia_decoded.{ext}"
+    }}},
+    {"id":"jpeg","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"jpeg","quality":88,"background":[255,255,255]},
+      "metadata":"strip","color":"unmanaged","backend":"nvidia","naming":"{stem}_nvidia_jpeg.{ext}"
+    }}}
+  ]
+}

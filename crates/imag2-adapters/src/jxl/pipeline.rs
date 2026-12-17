@@ -415,7 +415,26 @@ impl JxlBackend {
         backend.finish_display(job, (image, profile), maximum_edge, limits, cancel)
     }
 
-    fn encode_pixels(
+    /// Validate the software encoder independently of the source decoder.
+    pub(crate) fn check_pixel_encode(&self, job: &ImageJob) -> Result<()> {
+        job.export.encoder.validate()?;
+        if !matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
+            return Err(unsupported("expected the ordinary JXL pixel encoder"));
+        }
+        if job.export.metadata != MetadataPolicy::Strip || job.export.color == ColorPolicy::TagSrgb
+        {
+            return Err(policy(
+                "JXL pixel encoding requires metadata=strip and does not support tag_srgb",
+            ));
+        }
+        self.probe_pixel_api()
+    }
+
+    pub(crate) fn encode_memory(peak: u64) -> u64 {
+        peak.saturating_mul(104).saturating_add(192 * MIB)
+    }
+
+    pub(crate) fn encode_pixels(
         &self,
         job: &ImageJob,
         output: &Path,
@@ -424,6 +443,8 @@ impl JxlBackend {
         image: DynamicImage,
         profile: Option<Vec<u8>>,
     ) -> Result<Verification> {
+        self.check_pixel_encode(job)?;
+        cancel.check()?;
         let EncoderConfig::Jxl {
             quality,
             lossless,

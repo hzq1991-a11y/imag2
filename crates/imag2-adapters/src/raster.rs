@@ -452,10 +452,9 @@ impl RasterBackend {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff"
-        ) {
+        if !imag2_core::is_jpeg_filename(&job.source)
+            && !matches!(ext.as_str(), "png" | "webp" | "tif" | "tiff")
+        {
             return Err(Error::coded(
                 ErrorKind::UnsupportedFormat,
                 "raster input must be JPEG, PNG, WebP or TIFF",

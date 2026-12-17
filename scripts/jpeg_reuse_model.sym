@@ -1,0 +1,11 @@
+# Amortization model for one reusable hardware context, sequential N images.
+# c = per-process setup/teardown not repeated on warm calls;
+# k = per-image work including task setup, decode, transfer and cleanup.
+# Baseline: every image pays c+k. Reuse: first image also builds c.
+zero N*(c+k)/(c+N*k) - (c+k)/(k+c/N)
+zero N*(c+k)/(c+N*k) - 1 - c*(N-1)/(c+N*k)
+diff (N*(c+k))/(c+N*k) N
+zero (c*(c+k))/(c+N*k)^2 - (c+k)/(c+N*k) + N*k*(c+k)/(c+N*k)^2
+eval N*(c+k)/(c+N*k) c=1 k=4 N=1
+eval N*(c+k)/(c+N*k) c=1 k=4 N=5
+eval N*(c+k)/(c+N*k) c=1 k=4 N=1000000

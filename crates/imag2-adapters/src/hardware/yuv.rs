@@ -324,13 +324,30 @@ impl Region {
         {
             return None;
         }
+        let mut operations: Vec<Operation> = layout.transforms.operations().collect();
+        operations.extend_from_slice(ops);
+        Self::plan_pixels((info.width, info.height), &operations)
+    }
+
+    /// Geometry-only planning for a decoder whose samples already have the
+    /// format required by the encoder (for example JPEG full-range BT.601).
+    /// The caller remains responsible for the color/range contract.
+    pub fn plan_pixels(size: (u32, u32), operations: &[Operation]) -> Option<Self> {
+        let (width, height) = size;
+        if !(2..=8192).contains(&width)
+            || !(2..=8192).contains(&height)
+            || !width.is_multiple_of(2)
+            || !height.is_multiple_of(2)
+        {
+            return None;
+        }
         let mut region = Self {
             origin: [0, 0],
             du: [1, 0],
             dv: [0, 1],
-            size: (info.width, info.height),
+            size,
         };
-        for op in layout.transforms.operations().chain(ops.iter().cloned()) {
+        for op in operations.iter().cloned() {
             let (w, h) = region.size;
             match op {
                 Operation::Crop {

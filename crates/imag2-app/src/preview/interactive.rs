@@ -218,26 +218,41 @@ impl PreviewService {
         if job.export.encoder.is_dng_archive() {
             return self.dng_display(job, stamp, request, cancel);
         }
+        // A hardware source decoder can feed a software encoder at export.
+        // Interactive display needs only that decoder, never the target DLL,
+        // saver capability or its full encoding workspace.
+        let hardware_software_export = job.hardware_backend().is_some()
+            && matches!(
+                job.export.encoder,
+                EncoderConfig::Jxl { .. } | EncoderConfig::Vips { .. }
+            );
+        let nvidia_jpeg_export = job.hardware_backend() == Some("nvidia-jpeg")
+            && matches!(job.export.encoder, EncoderConfig::Jpeg { .. });
         let export = &mut job.export;
         // Policies that alter file metadata belong to export validation. Image
         // geometry/color are interpreted by the existing backend pixel graph.
         export.metadata = MetadataPolicy::Strip;
-        // Skip the encoder probe, but retain the requested decoder for HEIF sources.
-        if matches!(
-            export.encoder,
-            EncoderConfig::Avif { .. } | EncoderConfig::Heic { .. }
-        ) && matches!(
-            export.backend,
-            BackendPreference::Auto | BackendPreference::Nvidia | BackendPreference::Intel
-        ) {
+        // Skip encoder probes, retaining a requested hardware source decoder.
+        let hardware_export = nvidia_jpeg_export
+            || (matches!(
+                export.encoder,
+                EncoderConfig::Avif { .. } | EncoderConfig::Heic { .. }
+            ) && matches!(
+                export.backend,
+                BackendPreference::Auto | BackendPreference::Nvidia | BackendPreference::Intel
+            ) || (matches!(export.encoder, EncoderConfig::Jpeg { .. })
+                && export.backend == BackendPreference::Intel));
+        if hardware_export || hardware_software_export {
             export.encoder = EncoderConfig::Png {
                 compression: PngCompression::Fast,
             };
         }
-        if matches!(
-            branch.export.encoder,
-            EncoderConfig::Avif { .. } | EncoderConfig::Heic { .. }
-        ) && job.hardware_backend().is_none()
+        let decoder = job.hardware_backend();
+        if hardware_export
+            && (decoder.is_none()
+                || (decoder == Some("nvidia-jpeg") && !nvidia_jpeg_export)
+                || (decoder == Some("intel-jpeg")
+                    && !matches!(branch.export.encoder, EncoderConfig::Jpeg { .. })))
             && matches!(
                 job.export.backend,
                 BackendPreference::Intel | BackendPreference::Nvidia

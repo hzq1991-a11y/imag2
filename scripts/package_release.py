@@ -46,8 +46,8 @@ VIPS_CONFIG = (
       type-dejavu type-ghostscript type-urw-base35-type1 type-urw-base35 type-windows type'''.split()),
     *(f'share/ImageMagick-7/{name}.xml' for name in ('english', 'francais', 'locale')),
 )
-EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-decode intel-heic-10 intel-heic
-              jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-hq
+EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-decode intel-heic-10 intel-heic intel-jpeg
+              jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-hq nvidia-jpeg
               nvidia-avif-iq-plus nvidia-decode nvidia-heic-10 nvidia-heic preserve-png remove-gps-png
               srgb-png web-images vips-photo-srgb vips-smartcrop-webp vips-svg-gif'''
 JXL_LICENSES = 'brotli giflib highway libjpeg-turbo libjxl libpng libwebp sjpeg skcms zlib'
@@ -78,6 +78,14 @@ START = '''imag2 {version} · Windows x64 便携版
 17. v27 新增 imag2 专用 CFA 无损归档（schema 4）：用 examples/dng-cfa-jxl.json 压缩无压缩 16 位 2×2 Bayer DNG，imag2 可重新输入、预览及显影；用 examples/dng-cfa-restore.json 逐字节恢复原片并核对 SHA-256。归档保留相机元数据，自动解码依赖项目随包 libjxl，外部 RAW 软件不保证兼容。请保留原片；旧 LinearRaw DNG JXL 继续可用。
 18. v30 起 HEIC 支持 NVIDIA/Intel 双图硬件编码保留 Alpha，Alpha 为有损编码；详情见 docs/GPU-ALPHA.md。AVIF 硬件导出仍要求动作后的图像无 Alpha，可先用 flatten 合成背景。
 19. v31/v32 修复目录遍历预算、临时文件身份检查、工作流索引保护、报告路径冲突、显式 TIFF 单页及 JPEG/WebP 原图预算。硬件导出只接受已确认尺寸语义的动作，未验证动作会在预检中提示使用软件导出。
+20. v33 新增显式 Intel JPEG：加载 examples/intel-jpeg.json，普通像素输入可硬编 JPEG，baseline JPEG 可硬解至 JPEG/PNG/TIFF/WebP 无损，后三种仍由 libvips 软件编码。工作流后端写 intel，报告 ID 为 intel-jpeg；仅 Strip + Unmanaged、无显式加载器、baseline 8 位 YCbCr 4:2:0 单交错扫描 JPEG，宽高 16–8192 偶数且受驱动限制。progressive、灰度、CMYK、4:4:4、MPO、多图、奇数尺寸 JPEG 明确拒绝且不回退。HEIF 源转 JPEG 仍优先 HEIF 硬解 + 软件 JPEG，JXL/reconstruction 保留独立路径，默认 Auto 软件 JPEG 保持原有支持。RGB/NV12 全范围 BT.601 转换在 CPU，每次新建会话，512×288 冷调用约 440 ms，不承诺提速。普通 doctor 不探测 GPU，doctor --gpu 分别报告 intel-jpeg 编解码状态。
+21. v33 为本项目规范双 item HEIC Alpha 加入 NVDEC/oneVPL 8/10 位双图硬解：主图 limited BT.709，辅助全范围 Y 接回 Alpha，10 位 Alpha 截位与独立 libheif 一致。第三方任意 Alpha 布局和 AVIF Alpha 仍不支持，显式 FFmpeg Alpha 兼容 CPU 路径不变。2048×1152 样本通过 cargo test --release 测量，报告 build_profile=release；后端2线程、2048 MiB、每个解码器预热1次、本机热进程3轮中位，CPU/硬解耗时比1.26–2.61，仅限此样本；计时含读取、提取与CPU转换，排除预检、探测、输出编码及验证。旧debug数据的Rust转换未优化，仅保留为历史，不代表发布性能；详见 docs/GPU-ALPHA.md。
+22. v34 把硬解后软件输出扩展到 Intel JPEG 的普通像素 JXL 与显式 libvips saver；Intel JPEG 每次新建会话。v35 为 Intel JPEG 全范围 BT.601 RGB8↔NV12 转换增加偶行带并行，并完成 NVIDIA 驱动 JPEG Hybrid（CUDA+CPU）的解码验证。两者均不保证完整任务比 Auto 软件更快。
+23. v36/v37 将 NVIDIA JPEG Hybrid 接入显式 backend=nvidia 的 JPEG 输入：可硬解后由 libvips 软件编码 JPEG、PNG、TIFF、WebP 无损或 JXL，不会伪装成有 NVIDIA JPEG 硬编。v37 复用进程内 CUDA primary context/驱动模块并保留逐图资源生命周期；显式 NVIDIA 是 opt-in，普通 Auto JPEG 仍走软件。NVIDIA JPEG 只支持严格 baseline 4:2:0 8 位单帧、偶数尺寸及 Strip+Unmanaged。
+24. v38 为 Intel oneVPL 复用至多四个空闲独占会话，并按实际写入长度接收原生输出缓冲，不缓存逐图组件；.jpg/.jpeg/.jpe/.jif/.jfi/.jfif 只决定路由，仍执行同一严格内容校验。
+25. v39/v41 为显式 Intel、合规 JPEG→JPEG 增加同会话 D3D11 表面直传：身份像素不经编码前 RGB 往返；全部 EXIF 方向及偶数对齐的裁剪、90° 旋转与翻转由同会话 VPP 完成。其他目标、缩放、调色和跨厂商组合仍走原路线，不宣称全 GPU 管线或超过 Auto。被 v40 实验否定的“仅额外硬解 JPEG 再转 CPU RGB 后硬编 AVIF/HEIC”未进入生产。
+26. v42 为 NVIDIA JPEG 与 Intel 共用的 RGB8↔NV12 色彩桥增加运行时 AVX2 分派与标量回退，整数系数、舍入与钳位保持逐字节一致。纯转换 5K 单线程分别约 1.63×/2.71×，完整任务只有有限收益，默认 Auto 不变。
+27. v43 对 google/wuffs 的 PNG 解码候选实测后不合入：Wuffs 没有 PNG 编码器，候选在所有实际 PNG 输入对照中均比现有 libvips 路径慢；仅保留负结果归档，生产不依赖 Wuffs。PNG 继续使用随包 libvips，发布包未包含私有 out/ 实验数据。
 
 普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
 本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。

@@ -27,6 +27,7 @@ struct Sessions {
     // Probe IQ modes independently so a driver limitation cannot disable CQP.
     iq: [[[Probe<()>; 2]; 2]; 2],
     alpha: [Probe<()>; 2],
+    alpha_decode: [Probe<()>; 2],
 }
 impl Sessions {
     fn probes(&self, format: ImageCodec) -> &[Probe<()>; 4] {
@@ -118,7 +119,7 @@ fn processing(job: &ImageJob, transforms: Option<&heif::Transforms>) -> ImageJob
     // Container payloads are checked and written outside the pixel graph.
     graph.export.metadata = MetadataPolicy::Strip;
     graph.export.backend = BackendPreference::Vips;
-    if encoding(job).is_some() {
+    if encoding(job).is_some() || matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
         graph.export.encoder = EncoderConfig::Png {
             compression: PngCompression::Fast,
         };
@@ -278,13 +279,24 @@ impl Gpu {
             | EncoderConfig::Png { .. }
             | EncoderConfig::Jpeg { .. }
             | EncoderConfig::Tiff
-            | EncoderConfig::WebpLossless => {}
+            | EncoderConfig::WebpLossless
+            | EncoderConfig::Jxl { .. }
+            | EncoderConfig::Vips { .. } => {}
             _ => {
                 return Err(Error::coded(
                     ErrorKind::UnsupportedFormat,
-                    "hardware encoding requires AVIF/HEIC 8/10-bit cs420 or cs420_hq; decode targets JPEG/PNG/WebP/TIFF or AVIF/HEIC",
+                    "hardware encoding requires AVIF/HEIC 8/10-bit cs420 or cs420_hq; software decode targets JPEG/PNG/WebP/TIFF/JXL or libvips savers",
                 ));
             }
+        }
+        if matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
+            if job.export.metadata != MetadataPolicy::Strip {
+                return Err(Error::coded(
+                    ErrorKind::UnsupportedPolicy,
+                    "JXL pixel encoding requires metadata=strip",
+                ));
+            }
+            self.jxl.loaded()?.check_pixel_encode(job)?;
         }
         if job.export.metadata != MetadataPolicy::Strip
             && job
@@ -425,6 +437,33 @@ impl Gpu {
     fn surfaces(&self) -> &[Probe<()>; 2] {
         &self.sessions.surfaces[usize::from(self.format == ImageCodec::Hevc)]
     }
+    fn require_alpha_decode(&self, depth: u8) -> Result<&Codec> {
+        let codec = self
+            .sessions
+            .codec
+            .get_or_init(|| Codec::discover(self.vendor).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| Error::Unavailable(e.clone()))?;
+        // Preserve the explicitly selected compatibility bridge's CPU RGBA route.
+        let Some(vendor) = codec.direct() else {
+            readback::probe_heif().map_err(Error::Unavailable)?;
+            return Ok(codec);
+        };
+        if !matches!(depth, 8 | 10) {
+            return Err(Error::coded(
+                ErrorKind::UnsupportedFormat,
+                "unsupported HEIC alpha bit depth",
+            ));
+        }
+        self.sessions.alpha_decode[usize::from(depth == 10)]
+            .get_or_init(|| {
+                super::native::test_alpha_decode(vendor, depth, self.threads)
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|e| Error::Unavailable(format!("HEIC {depth}-bit alpha decode probe: {e}")))?;
+        Ok(codec)
+    }
     pub(crate) fn probe_component(&self) -> ComponentStatus {
         for (slot, depth) in self.surfaces().iter().zip([8, 10]) {
             let enc = self.require(self.format, true, depth);
@@ -482,8 +521,22 @@ impl Gpu {
         cancel: &CancellationToken,
     ) -> Result<(DynamicImage, String)> {
         if layout.info.has_alpha {
+            let codec = self.require_alpha_decode(layout.info.bits_per_channel)?;
+            if let Some(vendor) = codec.direct() {
+                let image = vendor.decode_alpha(&job.source, layout, limits, cancel)?;
+                return Ok((
+                    image,
+                    format!(
+                        "{} dual-item primary + full-range alpha Y to RGBA8",
+                        codec.label(*format, false)
+                    ),
+                ));
+            }
             let image = readback::decode_alpha(&job.source, layout, limits, cancel)?;
-            return Ok((image, "libheif CPU HEVC with alpha to RGBA8".into()));
+            return Ok((
+                image,
+                "libheif CPU HEVC with alpha to RGBA8 (explicit FFmpeg bridge)".into(),
+            ));
         }
         self.require(*format, false, layout.info.bits_per_channel)?
             .decode(*format, &job.source, layout, limits.backend_threads, cancel)
@@ -535,7 +588,7 @@ impl Gpu {
             prepare_metadata(job, Some(&layout), limits)?;
             vips.supports_pixels(&graph, &info, layout.payloads.icc.as_deref())?;
             if layout.info.has_alpha {
-                readback::probe_heif().map_err(Error::Unavailable)?;
+                self.require_alpha_decode(layout.info.bits_per_channel)?;
             } else {
                 self.require(format, false, layout.info.bits_per_channel)?;
             }
@@ -601,7 +654,7 @@ impl ProcessingBackend for Gpu {
             .and_then(|r| r.as_ref().ok())
             .map_or_else(
                 || "not probed".into(),
-                |c| format!("{} / {} v12", c.version, self.format.name()),
+                |c| format!("{} / {} v14", c.version, self.format.name()),
             )
     }
     fn status(&self) -> ComponentStatus {
@@ -656,6 +709,14 @@ impl ProcessingBackend for Gpu {
                             None => "not probed",
                         };
                         text.push_str(&format!("; {d}-bit full-range alpha auxiliary: {alpha}"));
+                        let decode = match self.sessions.alpha_decode[i / 2].get() {
+                            Some(Ok(())) => "verified",
+                            Some(Err(e)) => e.as_str(),
+                            None => "not probed",
+                        };
+                        text.push_str(&format!(
+                            "; {d}-bit dual-item hardware alpha decode: {decode}"
+                        ));
                     }
                 }
                 text
@@ -700,6 +761,9 @@ impl ProcessingBackend for Gpu {
             .vips()?
             .estimate_memory(&graph, info)?
             .saturating_add(peak.saturating_mul(8));
+        if matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
+            estimate = estimate.saturating_add(crate::JxlBackend::encode_memory(peak));
+        }
         if jxl(&job.source) {
             let mut jxl_job = graph;
             jxl_job.export.backend = BackendPreference::Auto;
@@ -717,7 +781,13 @@ impl ProcessingBackend for Gpu {
         }
         if ImageCodec::from_path(&job.source).is_some() {
             // oneVPL requires a writable copy of the compressed bitstream.
-            let copies = if self.vendor == Vendor::Intel { 2 } else { 1 };
+            let copies = if info.has_alpha {
+                4
+            } else if self.vendor == Vendor::Intel {
+                2
+            } else {
+                1
+            };
             let bytes = fs::metadata(&job.source)
                 .map_err(crate::source_error)?
                 .len();
@@ -761,15 +831,28 @@ impl ProcessingBackend for Gpu {
                 .ok_or_else(|| Error::Invalid("expected AVIF or HEIC input".into()))?;
             let (image, decoder) = self.decode(job, input, limits, cancel)?;
             let graph = processing(job, Some(&input.1.transforms));
-            let mut verified = vips.execute_with_metadata(
-                image,
-                input.1.payloads.icc.clone(),
-                &graph,
-                (&metadata, job.export.metadata),
-                output,
-                limits,
-                cancel,
-            )?;
+            let mut verified = if matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
+                let (image, profile) = vips.process_pixels(
+                    image,
+                    input.1.payloads.icc.clone(),
+                    &graph,
+                    limits,
+                    cancel,
+                )?;
+                self.jxl
+                    .loaded()?
+                    .encode_pixels(job, output, limits, cancel, image, profile)?
+            } else {
+                vips.execute_with_metadata(
+                    image,
+                    input.1.payloads.icc.clone(),
+                    &graph,
+                    (&metadata, job.export.metadata),
+                    output,
+                    limits,
+                    cancel,
+                )?
+            };
             verified.method = format!(
                 "{decoder} {}-bit to RGB8; {}",
                 info.bits_per_channel, verified.method

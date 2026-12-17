@@ -323,6 +323,87 @@ pub(super) fn inspect_bytes(bytes: &[u8], limits: &SchedulerConfig) -> Result<Op
     parse(bytes, total, limits, &mut file).map(Some)
 }
 
+/// Extract both key frames from one retained, revalidated file view. Never use
+/// offsets from the preflight open to submit bytes from a later open.
+pub(super) fn extract(
+    path: &Path,
+    expected: &Layout,
+    limits: &SchedulerConfig,
+    cancel: &CancellationToken,
+) -> Result<[Vec<u8>; 2]> {
+    cancel.check()?;
+    limits.validate()?;
+    let mut file = File::open(path).map_err(crate::source_error)?;
+    let total = file.metadata()?.len();
+    if total != expected.file_len {
+        return Err(Error::coded(
+            ErrorKind::SourceChanged,
+            "HEIC alpha length changed",
+        ));
+    }
+    if total > heic::MAX_BYTES.min(limits.max_input_bytes) {
+        return Err(budget());
+    }
+    // The container, extracted frames, oneVPL's writable bitstream, decoder
+    // surfaces, RGB and RGBA buffers may coexist. Reject before allocating.
+    let required = total
+        .saturating_mul(4)
+        .saturating_add(u64::from(expected.info.width) * u64::from(expected.info.height) * 40)
+        .saturating_add(160 * (1 << 20));
+    if required > limits.memory_budget_mb.saturating_mul(1 << 20) {
+        return Err(budget());
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(total as usize)
+        .map_err(|_| budget())?;
+    bytes.resize(total as usize, 0);
+    file.read_exact(&mut bytes).map_err(crate::source_error)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(Error::coded(
+            ErrorKind::SourceChanged,
+            "HEIC alpha length changed",
+        ));
+    }
+    cancel.check()?;
+    let actual = inspect_bytes(&bytes, limits)?.ok_or_else(bad)?;
+    if !actual.info.has_alpha || !same_layout(&actual, expected) {
+        return Err(Error::coded(
+            ErrorKind::SourceChanged,
+            "HEIC alpha layout changed after preflight",
+        ));
+    }
+    let mut top = bytes.as_slice();
+    take_box(&mut top, b"ftyp")?;
+    let meta = take_box(&mut top, b"meta")?
+        .strip_prefix(&[0; 4])
+        .ok_or_else(bad)?;
+    let loc = child(meta, b"iloc")?;
+    let mut props = child(child(meta, b"iprp")?, b"ipco")?;
+    let mut frames = [Vec::new(), Vec::new()];
+    for (i, frame) in frames.iter_mut().enumerate() {
+        cancel.check()?;
+        take_box(&mut props, b"ispe")?;
+        take_box(&mut props, b"pixi")?;
+        let config = take_box(&mut props, b"hvcC")?;
+        if i == 1 {
+            take_box(&mut props, b"auxC")?;
+        }
+        take_box(&mut props, b"colr")?;
+        let start = word(&loc[14 + i * 14..18 + i * 14])? as usize;
+        let length = word(&loc[18 + i * 14..22 + i * 14])? as usize;
+        let nal = bytes
+            .get(start + 4..start.checked_add(length).ok_or_else(bad)?)
+            .ok_or_else(bad)?;
+        *frame = heic::annex_b_prefix(config)?;
+        // annex_b_prefix includes the start code for the following IDR.
+        frame.try_reserve_exact(nal.len()).map_err(|_| budget())?;
+        frame.extend_from_slice(nal);
+    }
+    cancel.check()?;
+    Ok(frames)
+}
+
 /// Compare the retained file view with the layout parsed for preflight.
 pub(super) fn same_layout(actual: &Layout, expected: &Layout) -> bool {
     actual.file_len == expected.file_len
@@ -537,6 +618,53 @@ mod tests {
 
     fn at(bytes: &[u8], tag: &[u8]) -> usize {
         bytes.windows(tag.len()).position(|w| w == tag).unwrap()
+    }
+
+    #[test]
+    fn extracted_frames_keep_independent_configs_and_reject_changed_or_overbudget_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.heic");
+        let limits = SchedulerConfig::default();
+        let cancel = CancellationToken::default();
+        for depth in [8, 10] {
+            let bytes = sample(depth, &all_payloads());
+            fs::write(&path, &bytes).unwrap();
+            let layout = inspect(&path, &limits).unwrap().unwrap();
+            let [primary, auxiliary] = extract(&path, &layout, &limits, &cancel).unwrap();
+            stream::annex_b_alpha(&auxiliary, SIZE, depth).unwrap();
+            assert!(stream::annex_b_alpha(&primary, SIZE, depth).is_err());
+            let low = SchedulerConfig {
+                memory_budget_mb: 1,
+                ..limits.clone()
+            };
+            assert_eq!(
+                extract(&path, &layout, &low, &cancel).unwrap_err().kind(),
+                ErrorKind::BudgetExceeded
+            );
+            let cancelled = CancellationToken::default();
+            cancelled.cancel();
+            assert_eq!(
+                extract(&path, &layout, &limits, &cancelled)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Cancelled
+            );
+            let mut changed = bytes.clone();
+            let icc = at(&changed, b"prof") + 4;
+            changed[icc + 80] ^= 1; // valid ICC byte, different retained metadata, same file length
+            fs::write(&path, changed).unwrap();
+            assert_eq!(
+                extract(&path, &layout, &limits, &cancel)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::SourceChanged
+            );
+            let mut broken = bytes.clone();
+            let aux = at(&broken, b"auxl") + 4;
+            broken[aux..aux + 6].copy_from_slice(&[0, 1, 0, 1, 0, 2]);
+            fs::write(&path, broken).unwrap();
+            assert!(extract(&path, &layout, &limits, &cancel).is_err());
+        }
     }
 
     #[test]

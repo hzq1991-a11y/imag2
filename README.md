@@ -2,20 +2,48 @@
 
 **流程优先的 Windows x64 原生批量图像工作站**：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。把硬件编解码、无损归档、逐字节重构和完整 libvips 参数放进同一个可预览、可预检、可批量恢复的图形界面。
 
-当前版本 **v32**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
+当前版本 **v42**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
+
+**v33 本机验收完成，尚未发布**：新增显式 Intel JPEG 硬件编解码，以及本项目规范双 item HEIC Alpha 的 NVIDIA/Intel 8/10 位双图硬解。格式、严格 Clippy、全工作区含 ignored 硬件测试、release 双程序构建及 CLI 验收已通过；验证与性能结论仅针对本机已测样本和配置。
+
+**v34 开发进展**：扩展 NVIDIA/Intel HEIF 与 Intel JPEG 的硬解软编组合，可输出普通像素 JXL 或显式 libvips saver；Intel JPEG 复用独占 oneVPL 会话。本机合成图热批次执行较v33快约8–29倍，但相同样本CPU仍更快，普通Auto JPEG继续软件路线。边界与数据见 [SDK直连](docs/GPU-DIRECT.md) 和 [基准](docs/BENCHMARKS.md)。
+
+**v35 开发进展**：Intel JPEG 全范围 BT.601 转换按偶数行带并行，保持旧版逐字节结果；5K纯转换双线程约快1.6倍，完整照片批次未显示稳定的普遍提速。NVIDIA 驱动 JPEG Hybrid（CUDA+CPU）已完成测试图及2K/5K照片实际解码与独立像素核对，目前为隔离诊断探针，尚无生产 JPEG 入口。普通Auto JPEG继续软件路线。
+
+**v36 开发进展**：NVIDIA JPEG Hybrid（CUDA+CPU）已接入生产，工作流显式写 `"backend":"nvidia"`、输入为 `.jpg`/`.jpeg` 时，报告后端为 `nvidia-jpeg`。可硬解到 PNG、TIFF、WebP 无损、普通像素 JXL、显式 libvips saver，或硬解后由 libvips **软件重编码 JPEG**；[NVIDIA JPEG 示例](examples/nvidia-jpeg.json)同时演示 PNG 解码与软件 JPEG 重编码。NVIDIA JPEG 路径只提供解码，没有 NVIDIA JPEG 硬件编码；仍遵循严格 baseline420 8 位单帧、Strip + Unmanaged 与偶数尺寸输入限制。默认 Auto 的普通 JPEG 路线不变。实际路线见任务 `verification.method`，例如 `NVIDIA JPEG Hybrid (CUDA+CPU) decode; libvips software JPEG encode`。
+
+**v37 开发进展**：NVIDIA JPEG Hybrid 生产路径现在复用进程内有界 CUDA primary context 与驱动模块，仍逐图创建/销毁 parser、decoder、lock 等资源，失败会驱逐缓存；三张真实照片 2K/5K 的分阶段测量和 576 项完整生产任务验证通过。完整批次墙钟较 v36 改善 **1.09–1.90×**（随尺寸/目标编码/worker 变化），旧新 NVIDIA 输出 SHA-256 一致；Auto 软件仍在所测八组全部更快，因此普通 JPEG 继续软件路线，显式 NVIDIA 仍是按需选择。生命周期、实测范围和复跑见 [SDK 直连](docs/GPU-DIRECT.md) 与 [基准](docs/BENCHMARKS.md)。公开 Release 仍为 v32，未打包或发布。
+
+**v38 开发进展**：Intel oneVPL 空闲会话池由单槽扩展为**至多四槽的独占借用池**，仍逐图关闭编解码组件；Intel JPEG 原生输出改为按实际写入长度接收的未初始化缓冲，避免先清零最坏 JPEG 容量或整幅 NV12。同语料 720 项 release 验收通过，旧新 NVIDIA 与 v37/新 Intel 输出哈希一致；相对仅扩池版本，最终版 Intel JPEG 热执行中位数下降 **7.5–13.5%**，四组 JPEG 完整墙钟改善 **1.025–1.084×**；PNG 目标与其他差异只在噪声范围，Auto 软件路线仍更快。两家 JPEG 硬件/混合路径及桌面导入现统一识别 `.jpg/.jpeg/.jpe/.jif/.jfi/.jfif`，仍逐字节执行同一严格签名与 profile 校验。详表、范围与复跑见 [基准](docs/BENCHMARKS.md) 和 [SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
+
+**v39 开发进展**：符合条件且无像素操作的 Intel JPEG→JPEG（无 EXIF 旋转/翻转）现在把 oneVPL 解码得到的 **D3D11 NV12 surface 直接交给同会话的 JPEG 编码器**，不再先转为 RGB、重新打包并上传 NV12；编码完成后再取回原始解码帧，用 Rust 解包作独立质量参照，并用 `image` 完整重开输出 JPEG。其他方向、带操作或带方向标签的源仍走原 RGB 路线，显式硬件失败不回退，Auto 与质量参数不改。最终 release 的 720 项同料对照（v38→v39）中，四组 Intel JPEG 热执行中位数下降 **17.6–27.0%**，完整墙钟改善 **1.021–1.212×**（5K 两组 **1.163–1.212×**，2K 双 worker 的 2.1% 接近噪声），Pillow RGB MAE 均值从 **0.040–0.059 降至 0.0090–0.0105**。输出字节有意与旧版不同，各构建内仍稳定；Auto 软件按完整墙钟仍全部更快。详表、范围与复跑见 [基准](docs/BENCHMARKS.md) 和 [SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
+
+**v40 实验未合入**：本轮实测“同厂商硬件 JPEG 解码 → 现有 AVIF/HEIC 硬编”。576/576 任务成功，但在 2K/5K、AVIF/HEIC、NVIDIA/Intel、1/2 worker 的 16 组中，**15 组完整墙钟慢于 v39 的软件 JPEG 解码→目标硬编**（倍率 `0.847–1.126×`，唯一高于 1 的是 5K Intel HEIC 双 worker `1.126×`，未复现的个别正向子组不外推）。原因是硬件 JPEG 解码后仍要转成 RGB 再进目标编码器；没有可信的普遍收益，候选源码与数据只留作[负结果证据](out/v40-jpeg-hw-release/results.json)，已恢复 v39 实现，默认与显式路径均未改变。详见[交接](HANDOFF.md)与[基准](docs/BENCHMARKS.md)。
+
+**v41 开发进展**：显式 Intel、JPEG→JPEG 的直传范围从身份像素扩展到**全部 EXIF 方向及偶数对齐的裁剪、90° 旋转和翻转**；这些变换在同一 oneVPL 会话的 D3D11 VPP 中完成，处理后的显存 NV12 surface 直接进硬编，省去 CPU RGB 解包、打包与重新上传。其他操作/目标/厂商仍走原路线，Auto 与质量参数不变。最终 release 432 项对照通过：八个带几何组逐任务热执行和改善 **1.044–1.612×**，完整墙钟七组 **1.036–1.376×**，余下一组 2K 双 worker 组合为 `0.988×`；其中 5K 四组墙钟 **1.237–1.376×**、执行和 **1.384–1.612×**，收益集中在大图，恒等对照差异属噪声。Pillow 参考 MAE 小幅下降但仍是有损重编码；本轮未重新比较 Auto，不把显式 Intel 的改善当作默认路由依据。详见[基准](docs/BENCHMARKS.md)与[SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
+
+**v42 发布版**：NVIDIA JPEG 的硬解后色彩交接仍必须经过 CPU，Intel 非直传硬编也共用同一条全范围 BT.601 色彩桥。`imag2` 现为 RGB8↔NV12 增加**运行时 AVX2 分派与标量回退**，全部整数系数、舍入和钳位保持逐字节一致，不改路由、质量或新增依赖。纯转换 release 测量中，5K 单线程 RGB→NV12 为 **1.63×**、NV12→RGB 为 **2.71×**，两线程 **1.60×/2.05×**。真实照片 PNG/Q88 JPEG 的 1200 项五轮对照输出字节全部相同；显式 NVIDIA 八组完整墙钟 **1.0094–1.0928×**、Intel **1.0028–1.0542×**，5K JPEG 最明显但多数只是有限收益，PNG 小变化不能都当稳定提速；Auto 软件路线仍在所测八组更快。详见[基准](docs/BENCHMARKS.md)与[交接](HANDOFF.md)；已随 Windows x64 便携包发布，见 [v42 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v42)。
+
+**v43 实验未合入**：针对 PNG 较慢的反馈，实现了基于 google/wuffs v0.3.6 的常规 RGB/RGBA PNG 输入解码候选，输出在修复分辨率元数据后与基线逐字节一致。但 Wuffs 只有解码器、没有 PNG 编码器，不能直接加速最慢的 PNG 写出；该完整接入在所有实际走 Wuffs 的 release 探针对照中都慢于既有 libvips 路径：默认 PNG→PNG 2K/5K 回退 2.4%/3.9%，PNG fast 回退 4.3%/6.1%，小截图 fast 回退约 25%–41%。全部五份有效报告共 172 个基线与候选任务，其中未走 Wuffs 的 JPEG→PNG 参照差异约 0.5%，不算收益。没有可信收益，故不合入；源码已恢复 v42，Wuffs 不成为生产依赖，候选与原始数据仅留作[负结果归档](out/v43-wuffs-negative-experiment/README.md)，不包含在发布包中。详见[基准](docs/BENCHMARKS.md)。
 
 ## 核心优势
 
 ### 1. AVIF / HEIC 硬件编解码：直接使用 NVIDIA 与 Intel 硬件
 
 - **双厂商直连**：默认通过 NVIDIA NVENC/NVDEC SDK 编解码，显式 `intel` 后端通过 Intel oneVPL；直接使用系统驱动，无需安装 CUDA Toolkit 或 FFmpeg。FFmpeg 只保留为可选的兼容桥。
-- **HEIC 与 AVIF 都支持**：两家硬件后端均提供 AVIF（AV1）和 HEIC（HEVC）的 8/10 位单帧硬件编码、解码与跨格式转码；HEIC 从 v30 起还可通过双图硬件编码保留透明度，Alpha 采用有损编码并独立回读核验。AVIF 硬件导出要求动作后的图像无 Alpha，可先用 `flatten` 合成背景。实际能力以 `imag2 doctor --gpu` 的运行时探测结果为准。
+- **HEIC 与 AVIF 都支持**：两家硬件后端均提供 AVIF（AV1）和 HEIC（HEVC）的 8/10 位单帧硬件编码、解码与跨格式转码；HEIC 从 v30 起可通过双图硬件编码保留透明度，v33 为本项目规范双 item 文件加入 NVDEC/oneVPL 双图硬解。主图按 limited BT.709 转换，辅助图全范围 Y 直接接回 Alpha，10 位 Alpha 转 RGBA8 的截位与独立 libheif 一致。Alpha 编码仍有损，独立回读核验。AVIF 硬件导出要求动作后的图像无 Alpha，可先用 `flatten` 合成背景。实际能力以 `imag2 doctor --gpu` 的运行时探测结果为准。
 - **原始 YUV 留在显存**：符合条件且位深相同的 AVIF/HEIC 转码直接传递 NV12/P010，不把中间原始帧复制回 CPU。偶数对齐裁剪、90/180/270 度旋转、水平/垂直翻转可由 NVIDIA CUDA 内核或 Intel VPP 在显存中完成。
 - **标准量化之外还有 IQ / IQ+**：标准量化、空间/分段自适应量化以及自定义 Delta QP 图在两家后端均可选择；RGB8 转 YUV 时可使用 `cs420_hq` 高质量色度采样，原 YUV 直通时保留源色度。
 - **不是“转出去就算成功”**：每个硬件输出都由独立构建的 libheif/libde265 重新完整解码，核对尺寸、位深与像素；跨 NVIDIA/Intel 的硬解码结果在测试语料上逐字节一致。
 - **元数据与 ICC 可审计**：硬件输出支持 Strip / Preserve / RemoveGps 与 Unmanaged / PreserveIcc / ConvertSrgb；EXIF、XMP 和 RGB ICC 写回后独立逐字节读回核验。详见 [SDK 直连](docs/GPU-DIRECT.md)、[HEIC](docs/GPU-HEIC.md)、[HEIC Alpha](docs/GPU-ALPHA.md)、[AVIF](docs/GPU-AVIF.md) 和 [HEIF 输入](docs/HEIF-INPUT.md)。
 
 适用边界：当前硬件路径面向 SDR、单帧、4:2:0、宽高为 256–8192 偶数且受设备限制的图像；AVIF 硬件导出要求无 Alpha，HEIC 支持本项目规范双图的透明度；缩放、调色和跨位深仍走 CPU RGB8。第三方 HEIF 的网格、多图、辅助图和增益图未完整开放。需要支持相应格式的显卡与驱动（NVIDIA 测试基线为驱动 610.0+）。
+
+v33 的 **Intel JPEG** 通过输出后端 `intel` 显式选择，任务报告标识为 `intel-jpeg`：[JPEG 示例](examples/intel-jpeg.json)。普通像素输入可硬编 JPEG；baseline JPEG 可硬解后输出 JPEG、PNG、TIFF、WebP，v34增加普通像素JXL和显式libvips saver软件输出。仅支持 Strip + Unmanaged、无显式加载器、8 位 YCbCr 4:2:0 单交错扫描 JPEG，宽高须为 16–8192 的偶数且受驱动限制。progressive、灰度、CMYK、4:4:4、MPO、多图和奇数尺寸 JPEG 明确拒绝，不回退。HEIF 源转 JPEG 优先沿用 HEIF 硬解 + 软件 JPEG；JPEG↔JXL字节重构保留独立路径。默认 Auto 的软件 JPEG 路由及广泛格式支持保持不变。
+
+**NVIDIA JPEG Hybrid** 与 Intel JPEG 使用同一套严格 JPEG 解析、EXIF 方向、像素图、预算与回读策略，但不冒充全硬件编解码器：其名称来自 NVIDIA 官方 `Hybrid (CUDA + CPU)`，不是专用固定功能 JPEG 硬件引擎。`backend=nvidia` 的 JPEG 输入可硬解后由 libvips 软件编码 JPEG，也支持奇数/裁剪后的软件 JPEG 输出；由于没有 NVIDIA JPEG 编码器，普通 PNG 像素输入配 JPEG 目标并显式选 `nvidia` 会被拒绝，需要纯软件编码时请用 `auto` 或 `vips`。普通 Auto 的 JPEG 仍不会被自动改为该混合路线。
+
+Intel JPEG 的 RGB↔全范围 BT.601 NV12 转换在 CPU 执行，v34 起复用独占 oneVPL 会话，逐图关闭编解码组件；v38 为多 worker 提供至多四个热会话并按实际输出长度接收未初始化缓冲。v39 对无操作、方向已规范的 JPEG→JPEG 增加解码 D3D11 NV12 直传同会话硬编路径；v41 将这一显存直传扩展到全部 EXIF 方向及偶数对齐的裁剪/90° 旋转/翻转，由同会话 VPP 处理后再硬编。只有 JPEG→JPEG 且全部几何通过正交对齐准入时省去主机 RGB/NV12 往返；缩放、调色、其他 Intel JPEG 方向/操作仍用 CPU RGB8，不能宣称全 GPU 图像处理链。`.jpg/.jpeg/.jpe/.jif/.jfi/.jfif` 仅决定文件名路由，内容仍须通过同一严格签名与 baseline profile 校验，未知或可执行的伪扩展不会因此获准。HEIC Alpha 的 [release 对照](out/v33-alpha-large/decode-comparison-release.json)在同一 2048×1152 样本上测得双图硬解比 CPU 快 1.26–2.61 倍，仅限本机此样本；此前 debug 数据受未优化的 Rust 转换影响，保留为历史，不用于发布性能结论。测量范围、官方资料与格式边界见 [SDK 直连](docs/GPU-DIRECT.md) 和 [Alpha 实测](docs/GPU-ALPHA.md)。普通 `doctor` 不主动探测 GPU；`doctor --gpu` 会分别报告 `intel-jpeg` 编码与解码状态。
 
 ### 2. DNG → JPEG XL：原始样本无损压缩与可逆恢复
 

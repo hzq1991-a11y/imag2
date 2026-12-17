@@ -1,6 +1,14 @@
-# NVIDIA HEIC 单图编解码与验收
+# NVIDIA / Intel HEIC 编解码与验收
 
-> 当前默认已升级为 NVIDIA SDK 直连，并新增 Intel oneVPL。最新实现与 16 项硬件能力、跨厂商大图验收见 [GPU-DIRECT](GPU-DIRECT.md)。本页性能和 PSNR/SSIM 保留为旧 FFmpeg 路径历史记录，输入布局限制继续适用。
+> 当前默认已升级为 NVIDIA SDK 直连，并新增 Intel oneVPL。最新实现与硬件能力、跨厂商大图验收见 [GPU-DIRECT](GPU-DIRECT.md)。v33 的规范双 item Alpha 硬解见下节；本页后半性能和 PSNR/SSIM 保留为旧 FFmpeg 路径历史记录，输入布局限制继续适用。
+
+## v33 规范双 item Alpha 硬解（开发中）
+
+本项目 canonical 双 item 透明 HEIC 的 8/10 位主图与辅助图可分别由 NVDEC 或 oneVPL 硬解。主图使用 limited BT.709；辅助图为 full-range HEVC，直接取 Y 接回 straight Alpha，10 位到 RGBA8 的截位与独立 libheif 校准一致。只接受本项目严格标记和验证的双 item 布局，第三方任意 Alpha、辅助图、多图和增益图仍拒绝；AVIF Alpha 仍不支持。显式 `IMAG2_FFMPEG` 的 Alpha 兼容路径继续 CPU 回读，行为不变。
+
+[2048×1152 release 三轮对照](../out/v33-alpha-large/decode-comparison-release.json)使用 `cargo test --release`，报告记录 `build_profile=release`；后端 2 线程、2048 MiB，每个解码器预热 1 次，在本机热进程中测量。两厂商 × 8/10 位共四组 RGBA8 Alpha 与独立 libheif 逐字节相同，RGB 最大差 1。硬解中位数 38.04–55.30 ms，CPU 69.82–119.54 ms，各组 CPU/硬解耗时比 1.26–2.61，仅限本机此样本。计时含文件读取、双图提取和 CPU YUV/RGBA 转换，排除预检、探测、输出编码及验证；带 Alpha 的显存直通路径仍不在此能力内。[旧 debug 报告](../out/v33-alpha-large/decode-comparison.json)中的 Rust 转换未优化，保留为历史，不代表发布性能。v33 已通过本机格式、严格 Clippy、全工作区含 ignored 测试、release 双程序构建及 CLI 验收，尚未发布；完整表格见 [Alpha 说明](GPU-ALPHA.md)。
+
+## 历史 FFmpeg 路径基线
 
 2026-12-13，Windows x64，RTX 5060，驱动 610.62，FFmpeg `9.0.1-full_build-www.gyan.dev`。`doctor --gpu` 同一进程中 [AVIF](GPU-AVIF.md) 与 HEIC 的 8/10 位硬编和硬解共八项均为 `verified`。每个组件的 `available` 表示至少一项通过，具体方向和位深见 `detail`。普通启动不试跑，首次任务按需探测。更换 FFmpeg 或验证库后需重启。
 

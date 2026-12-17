@@ -11,6 +11,7 @@ fn main() {
     }
     for source in [
         "native/nvidia.cpp",
+        "native/nvidia_jpeg_probe.cpp",
         "native/intel.cpp",
         "native/geometry_ptx.h",
         "native/variance_ptx.h",
@@ -23,6 +24,10 @@ fn main() {
         .std("c++17")
         .flag("/EHsc")
         .flag("/utf-8")
-        .files(["native/nvidia.cpp", "native/intel.cpp"])
+        .files([
+            "native/nvidia.cpp",
+            "native/nvidia_jpeg_probe.cpp",
+            "native/intel.cpp",
+        ])
         .compile("imag2_video");
 }

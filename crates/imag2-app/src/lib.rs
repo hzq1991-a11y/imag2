@@ -170,9 +170,8 @@ pub fn import_paths(paths: &[PathBuf], recursive: bool, max_files: usize) -> Res
                     | "avif"
                     | "heic"
                     | "heif"
-                    | "jfif"
-                    | "jpe"
-            ) || vips::needs_native_loader(&path)
+            ) || imag2_core::is_jpeg_filename(&path)
+                || vips::needs_native_loader(&path)
             {
                 files.insert(path.canonicalize()?);
                 if files.len() > max_files {
@@ -260,5 +259,36 @@ impl PreviewKey {
     }
     pub fn digest(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn import_accepts_common_jpeg_filename_aliases_case_insensitively() {
+        let directory = tempfile::tempdir().unwrap();
+        let names = ["a.jpg", "b.JPEG", "c.jpe", "d.JIF", "e.jfi", "f.JFIF"];
+        for name in names {
+            std::fs::write(directory.path().join(name), b"").unwrap();
+        }
+        std::fs::write(directory.path().join("not-jpeg.bin"), b"").unwrap();
+        let report = import_paths(&[directory.path().to_path_buf()], false, 16).unwrap();
+        assert_eq!(report.files.len(), names.len());
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|line| line.contains("not-jpeg.bin"))
+        );
+        for name in names {
+            assert!(
+                report
+                    .files
+                    .iter()
+                    .any(|path| path.extension().unwrap() == name.rsplit('.').next().unwrap())
+            );
+        }
     }
 }

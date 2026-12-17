@@ -190,7 +190,14 @@ fn startup_pixels_and_missing_jxl_remain_isolated() {
             ]),
             "unrelated pixel task loaded a GPU SDK"
         );
-        for id in ["nvidia-avif", "nvidia-heic", "intel-avif", "intel-heic"] {
+        for id in [
+            "nvidia-avif",
+            "nvidia-heic",
+            "intel-avif",
+            "intel-heic",
+            "intel-jpeg",
+            "nvidia-jpeg",
+        ] {
             let component = status(&service, id);
             assert!(!component.available && component.detail.contains("not probed"));
         }

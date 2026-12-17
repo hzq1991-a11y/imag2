@@ -542,6 +542,11 @@ impl PreviewService {
                     BackendPreference::Intel
                 }
                 "intel-avif" | "intel-heic" => BackendPreference::Auto,
+                "intel-jpeg" if matches!(prepared.export.encoder, EncoderConfig::Jpeg { .. }) => {
+                    BackendPreference::Intel
+                }
+                "intel-jpeg" => BackendPreference::Auto,
+                "nvidia-jpeg" => BackendPreference::Auto,
                 "vips" => BackendPreference::Vips,
                 _ => prepared.export.backend,
             }

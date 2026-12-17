@@ -1046,7 +1046,7 @@ impl Desktop {
                 PickerItem::new("auto", "自动选择"),
                 PickerItem::new("vips", "libvips"),
                 PickerItem::new("nvidia", "NVIDIA · AVIF / HEIC 编解码"),
-                PickerItem::new("intel", "Intel oneVPL · AVIF / HEIC 编解码"),
+                PickerItem::new("intel", "Intel oneVPL · AVIF / HEIC / JPEG 编解码"),
             ],
             "auto",
             false,

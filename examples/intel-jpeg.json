@@ -1,0 +1,11 @@
+{
+  "schema_version": 4,
+  "name": "Intel oneVPL JPEG · baseline 8-bit 4:2:0",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"jpeg","inputs":["source"],"kind":{"type":"export","export":{
+      "encoder":{"format":"jpeg","quality":88,"background":[255,255,255]},
+      "metadata":"strip","color":"unmanaged","backend":"intel","naming":"{stem}_intel_jpeg.{ext}"
+    }}}
+  ]
+}

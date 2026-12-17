@@ -233,6 +233,31 @@ fn roundtrip(backend: BackendPreference) {
             decode_graph.clone(),
         );
         let restored = run(&app, &decode_request);
+        let report = app
+            .run(
+                &request(
+                    &encoded,
+                    &dir.path().join(format!("route-{depth}")),
+                    decode_graph.clone(),
+                ),
+                &cancel,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.summary.succeeded, 1, "{report:#?}");
+        let method = &report.jobs[0].verification.as_ref().unwrap().method;
+        assert!(
+            method.contains("dual-item primary + full-range alpha Y"),
+            "{method}"
+        );
+        assert!(
+            method.contains(if backend == BackendPreference::Nvidia {
+                "NVDEC SDK"
+            } else {
+                "oneVPL HW decode"
+            }),
+            "{method}"
+        );
         let image = image::open(&restored).unwrap();
         assert!(
             image.color().has_alpha(),
@@ -241,6 +266,24 @@ fn roundtrip(backend: BackendPreference) {
         let rgba = image.into_rgba8();
         assert_eq!(rgba.dimensions(), reference.dimensions());
         compare_alpha(rgba.as_raw(), &reference, "HEIC to PNG");
+        let other = if backend == BackendPreference::Nvidia {
+            BackendPreference::Intel
+        } else {
+            BackendPreference::Nvidia
+        };
+        let cross = run(
+            &app,
+            &request(
+                &encoded,
+                &dir.path().join(format!("cross-{depth}")),
+                workflow(other, png(), vec![]),
+            ),
+        );
+        assert_eq!(
+            image::open(cross).unwrap().into_rgba8(),
+            rgba,
+            "cross-vendor RGBA decode"
+        );
         let view = preview(&encoded, &decode_graph);
         for result in [
             previews.render_interactive(&view, &cancel).unwrap(),

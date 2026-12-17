@@ -1,6 +1,8 @@
 //! Typed seams for oneVPL/NVENC and a replaceable HEIF container adapter.
 //! No GPU is advertised as usable until native session + still-image tests pass.
 mod alpha;
+#[cfg(test)]
+mod alpha_decode_tests;
 mod avif;
 mod bmff;
 mod codec;
@@ -8,6 +10,14 @@ mod gpu;
 mod heic;
 mod heif;
 mod hevc;
+mod jpeg;
+mod jpeg_native;
+mod jpeg_nvidia_native;
+#[cfg(test)]
+mod jpeg_nvidia_probe_tests;
+#[cfg(test)]
+mod jpeg_session_tests;
+pub(crate) use jpeg::JpegBackend;
 mod native;
 mod readback;
 pub use codec::ffmpeg_path;

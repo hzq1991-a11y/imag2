@@ -9,6 +9,7 @@
 - [x] 最终fmt、严格离线Clippy、全工作区含ignored串行回归通过（0失败/0忽略）；打包器5项单测通过，17份改动文本编码卫生0问题/0排除。未做真实桌面点击。
 - [x] 构建v44 Windows x64便携包，附更新后的v44说明、大图指南与两家8K示例；独立解压验包通过：程序字节与最终构建一致、doctor运行库、软件sRGB PNG、两家HEIC Alpha编码及独立解码与Alpha检查、桌面启动保持正常，并用包内CLI对真实101.9MP样张再次通过11项验收。
 - [x] 将v44源码、测试、脚本、示例和文档同步到GitHub main，发布带Windows x64 ZIP的v44 Release；发布后核验远端commit/tree、发布元数据与下载资产SHA-256。精确提交、资产校验和与报告见本节下方发布记录及[交接](../HANDOFF.md)。
+- [x] 正式资产 `out/release-v44/imag2-v44-windows-x64.zip`：35,552,919 B、174条目，SHA-256 `acd706add4d0e56769a0b4929952e2b268a5cd1383983c4ba5202f9bc554d51f`。发布提交 `46c3904a74d1ce92c4c2df38980e44a079618cf6`、tree `abc2b34053871c06162c202e706e793a6f162c95`、标签v44同提交；[公开Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44) id `486551364` 于 `2026-12-17T15:01:00Z` 发布，服务端与匿名下载回读摘要一致。最终独立验包、包内CLI真实图11项验收与凭据安全说明见[交接](../HANDOFF.md)顶部v44发布记录；两份最终文档的编码卫生另作收尾复检。
 - [ ] 原尺寸大于8192的AVIF/HEIC硬编需另立标准grid/tile容器及预算/颜色/变换/独立回读契约；不可仅放宽尺寸常量。Maximum parameters大图的其他驱动/读取器兼容，以及更多比例和大图元数据样本待扩充。当前inside示例遇奇数结果仍明确拒绝，不自动裁切或降低分辨率。
 
 ## v42 发布 · Windows x64 便携包与 GitHub 源同步（2026-12-17）

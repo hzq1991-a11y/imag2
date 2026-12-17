@@ -293,7 +293,10 @@ impl Vendor {
         cancel: &CancellationToken,
     ) -> Result<()> {
         cancel.check()?;
-        let bytes = self.frame(true, size, options, src, None)?;
+        let mut bytes = self.frame(true, size, options, src, None)?;
+        if self == Self::Intel && options.format == ImageCodec::Av1 {
+            stream::intel_large_av1_level(&mut bytes, size, options.depth)?;
+        }
         cancel.check()?;
         stream::mux(options.format, &bytes, path, size, options.depth)
     }
@@ -391,8 +394,11 @@ impl Vendor {
             yy: region.dv[1],
             quantization: quantization(options.quantization),
         };
-        let bytes = self.frame(true, region.size, options, &src, Some(&t))?;
+        let mut bytes = self.frame(true, region.size, options, &src, Some(&t))?;
         drop(src);
+        if self == Self::Intel && options.format == ImageCodec::Av1 {
+            stream::intel_large_av1_level(&mut bytes, region.size, options.depth)?;
+        }
         cancel.check()?;
         stream::mux(options.format, &bytes, output, region.size, options.depth)
     }

@@ -2008,10 +2008,12 @@ fn check_pixels(width: u32, height: u32, limits: Option<&SchedulerConfig>) -> Re
             "image dimensions exceed native coordinate range".into(),
         ));
     }
-    if limits.is_some_and(|limits| width as u64 * height as u64 > limits.max_pixels) {
+    if let Some(limits) = limits
+        && u64::from(width) * u64::from(height) > limits.max_pixels
+    {
         return Err(Error::coded(
             ErrorKind::BudgetExceeded,
-            "image exceeds max_pixels",
+            limits.pixel_shortfall(width, height, 1),
         ));
     }
     Ok(())
@@ -2307,6 +2309,46 @@ mod tests {
             check_pixels(3, 2, Some(&limits)).unwrap_err().kind(),
             ErrorKind::BudgetExceeded
         );
+    }
+
+    #[test]
+    fn hundred_megapixel_source_reports_actionable_budget_before_resize() {
+        let mut limits = SchedulerConfig::default();
+        let error = check_pixels(8742, 11656, Some(&limits)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::BudgetExceeded);
+        let message = error.to_string();
+        for detail in ["8742×11656", "101896752", "100000000", "--max-pixels"] {
+            assert!(message.contains(detail), "{message}");
+        }
+        limits.max_pixels = 101_896_752;
+        assert!(check_pixels(8742, 11656, Some(&limits)).is_ok());
+        assert!(check_pixels(8742, 11657, Some(&limits)).is_err());
+        // Reducing the output never waives admission of the full source image.
+        let job = native_job(
+            Path::new("large.jpg"),
+            EncoderConfig::Png {
+                compression: PngCompression::Fast,
+            },
+            vec![Operation::Resize {
+                width: 8192,
+                height: 8192,
+                fit: Fit::Inside,
+                upscale: false,
+            }],
+        );
+        let info = ImageInfo {
+            width: 8742,
+            height: 11656,
+            channels: 3,
+            bits_per_channel: 8,
+            frames: 1,
+            format: "jpeg".into(),
+            has_alpha: false,
+        };
+        assert!(VipsBackend::native_dimensions(&job, &info, 100_000_000).is_err());
+        let (width, height, _) =
+            VipsBackend::native_dimensions(&job, &info, limits.max_pixels).unwrap();
+        assert_eq!((width, height), (6144, 8192));
     }
 
     fn native_job(source: &Path, encoder: EncoderConfig, operations: Vec<Operation>) -> ImageJob {

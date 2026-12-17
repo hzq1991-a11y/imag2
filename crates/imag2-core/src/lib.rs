@@ -477,6 +477,17 @@ impl SchedulerConfig {
         )
     }
 
+    /// Keep source and intermediate pixel-budget diagnostics consistent across backends.
+    pub fn pixel_shortfall(&self, width: u32, height: u32, frames: u32) -> String {
+        let pixels = u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(u64::from(frames));
+        format!(
+            "图像 {width}×{height}，{frames} 帧，共 {pixels} 像素，超过当前像素上限 max_pixels={}。请在设置中调高像素上限（CLI --max-pixels 至少 {pixels}）；缩小输出仍需读取原图，内存预算另行检查。",
+            self.max_pixels
+        )
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.file_workers == 0
             || self.file_workers > 64

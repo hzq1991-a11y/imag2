@@ -788,10 +788,7 @@ fn jpeg_info(bytes: &[u8], limits: &SchedulerConfig, format: &str) -> Result<Ima
     if pixels == 0 || pixels > limits.max_pixels {
         return Err(Error::coded(
             ErrorKind::BudgetExceeded,
-            format!(
-                "JPEG dimensions {width}x{height} exceed max_pixels={}",
-                limits.max_pixels
-            ),
+            limits.pixel_shortfall(width, height, 1),
         ));
     }
     let color = decoder.color_type();

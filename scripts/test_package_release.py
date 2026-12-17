@@ -27,6 +27,7 @@ class PackageTests(unittest.TestCase):
         self.put('docs/LIBVIPS.md')
         self.put('docs/RECOVERY.md')
         self.put('docs/GPU-ALPHA.md')
+        self.put('docs/LARGE-IMAGES.md')
         self.put('target/release/imag2.exe', pe + bytes(86) + b'\x03\x00')
         self.put('target/release/imag2-desktop.exe', pe + bytes(86) + b'\x02\x00')
         for name in release.VIPS_CONFIG:
@@ -84,7 +85,9 @@ class PackageTests(unittest.TestCase):
             self.assertIn('imag2-desktop.exe', archive.namelist())
             self.assertIn('imag2.exe', archive.namelist())
             self.assertIn('docs/RECOVERY.md', archive.namelist())
+            self.assertIn('docs/LARGE-IMAGES.md', archive.namelist())
             self.assertIn('resume batch.jsonl', archive.read('README.txt').decode('utf-8-sig'))
+            self.assertIn('v44', archive.read('README.txt').decode('utf-8-sig'))
             self.assertIn('third_party/heif-verify/bin/libde265.dll', archive.namelist())
             self.assertNotIn(b'#define', archive.read('licenses/nv-codec-headers.txt'))
             self.assertIn('GPL-3.0-or-later', archive.read('README.txt').decode('utf-8-sig'))

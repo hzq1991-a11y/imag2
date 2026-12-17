@@ -427,10 +427,7 @@ pub(crate) fn validate_info(info: &ImageInfo, config: &SchedulerConfig) -> Resul
     if pixels > config.max_pixels {
         return Err(Error::coded(
             ErrorKind::BudgetExceeded,
-            format!(
-                "image has {pixels} frame-pixels; max_pixels is {}",
-                config.max_pixels
-            ),
+            config.pixel_shortfall(info.width, info.height, info.frames),
         ));
     }
     Ok(())

@@ -46,8 +46,8 @@ VIPS_CONFIG = (
       type-dejavu type-ghostscript type-urw-base35-type1 type-urw-base35 type-windows type'''.split()),
     *(f'share/ImageMagick-7/{name}.xml' for name in ('english', 'francais', 'locale')),
 )
-EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-decode intel-heic-10 intel-heic intel-jpeg
-              jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-hq nvidia-jpeg
+EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-avif-8k intel-decode intel-heic-10 intel-heic intel-jpeg
+              jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-8k nvidia-avif-hq nvidia-jpeg
               nvidia-avif-iq-plus nvidia-decode nvidia-heic-10 nvidia-heic preserve-png remove-gps-png
               srgb-png web-images vips-photo-srgb vips-smartcrop-webp vips-svg-gif'''
 JXL_LICENSES = 'brotli giflib highway libjpeg-turbo libjxl libpng libwebp sjpeg skcms zlib'
@@ -86,6 +86,7 @@ START = '''imag2 {version} · Windows x64 便携版
 25. v39/v41 为显式 Intel、合规 JPEG→JPEG 增加同会话 D3D11 表面直传：身份像素不经编码前 RGB 往返；全部 EXIF 方向及偶数对齐的裁剪、90° 旋转与翻转由同会话 VPP 完成。其他目标、缩放、调色和跨厂商组合仍走原路线，不宣称全 GPU 管线或超过 Auto。被 v40 实验否定的“仅额外硬解 JPEG 再转 CPU RGB 后硬编 AVIF/HEIC”未进入生产。
 26. v42 为 NVIDIA JPEG 与 Intel 共用的 RGB8↔NV12 色彩桥增加运行时 AVX2 分派与标量回退，整数系数、舍入与钳位保持逐字节一致。纯转换 5K 单线程分别约 1.63×/2.71×，完整任务只有有限收益，默认 Auto 不变。
 27. v43 对 google/wuffs 的 PNG 解码候选实测后不合入：Wuffs 没有 PNG 编码器，候选在所有实际 PNG 输入对照中均比现有 libvips 路径慢；仅保留负结果归档，生产不依赖 Wuffs。PNG 继续使用随包 libvips，发布包未包含私有 out/ 实验数据。
+28. v44 改进大图像素预算与硬编尺寸报错，并修正 Intel 超大单帧 AV1 的 level 声明，使独立软件完整解码通过。约 1 亿像素的照片可能超过默认像素/内存预算：8742×11656 原图的 JXL 严格重构实测可用 --max-pixels 120000000 --memory-mb 12288。AVIF/HEIC 原尺寸超过8192时仍需显式缩放，加载 examples/nvidia-avif-8k.json 或 examples/intel-avif-8k.json；其他比例须检查最终两边都是偶数。详情与完整命令见 docs/LARGE-IMAGES.md，默认资源预算未改。
 
 普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
 本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。
@@ -122,7 +123,7 @@ def inputs(root: Path) -> dict[str, Path]:
     for name in EXAMPLES.split():
         files[f'examples/{name}.json'] = root / f'examples/{name}.json'
     for relative in ('Cargo.lock', 'COPYING', 'THIRD_PARTY_NOTICES.md', 'SOURCE-OFFER.md',
-                     'docs/LIBVIPS.md', 'docs/RECOVERY.md', 'docs/GPU-ALPHA.md', LOCK, f'{VIPS}/versions.json', f'{VIPS}/LICENSE',
+                     'docs/LIBVIPS.md', 'docs/RECOVERY.md', 'docs/GPU-ALPHA.md', 'docs/LARGE-IMAGES.md', LOCK, f'{VIPS}/versions.json', f'{VIPS}/LICENSE',
                      'third_party/libvpl/LICENSE'):
         files[relative] = root / relative
     for name in JXL_LICENSES.split():

@@ -1,5 +1,16 @@
 # imag2 交接文档（HANDOFF）
 
+## 2026-12-17 · v44 大图修复与发布 · 101.9MP JPEG 的预算提示与 Intel 大图 AV1 level（已发布）
+
+按用户要求独自调查 `Machi 馬吉 - The Herta Swimsuit (1).jpg` 在多条路径失败的问题，无子智能体。原图 49,095,241 B、8742×11656（101,896,752 像素）、8 位 progressive RGB JPEG、3144 B ICC，SHA-256 `2f85c5f8f15d5ce5280481c834a50356507d5dd63d0d3f5f95aade21f6dc644b`；Pillow 独立完整解码正常。基线源码及 CLI 在 `out/v44-base/`。未增加依赖、schema 或改变默认预算、路由、质量；完成 Windows x64 便携包、源码同步与公开 v44 Release。
+
+- **分层根因。** 默认 100,000,000 像素先拦下 JXL 和两家 AVIF（包括先缩小的工作流）；提高到120MP后，JXL 又被保守内存估计约9768MiB大于4096MiB拦下。显式120MP/12288MiB后原尺寸严格重构成功，约9.75秒，反向恢复约5.19秒且SHA-256与原片完全相同。AVIF 原尺寸则两轴均超过当前256–8192偶数输出范围，需要显式缩小；这与输入预算独立。
+- **发现并修复真正的后续错误。** 缩到6144×8192后 NVIDIA 成功；Intel 编码调用成功但独立 libheif/libaom 完整回读失败。合成NV12同尺寸可复现，FFmpeg/libaom精确原因：`Value 23 of seq_level_idx[0] is not yet defined`。oneVPL 自动选择未定义 level7.3，而5033万像素超过已定义Level6.x的35,651,584上限。[AV1 Annex A](https://raw.githubusercontent.com/AOMediaCodec/av1-spec/master/annex.a.levels.md)提供31（Maximum parameters）供超大静态图像使用。`hardware/stream.rs::intel_large_av1_level` 仅处理本地Intel AV1编码/显存转码输出、像素数大于35,651,584、受限Main单关键帧/general单operating point头且原level为20–23；先解析验证再仅改5个level位，保留tier与其余全部字节，再由mux生成一致av1C。`hardware/native.rs` 两个出口共用；小图直接跳过、NVIDIA/HEVC及外部输入不改，没有绕过完整回读。
+- **可用性改进。** `SchedulerConfig::pixel_shortfall` 为libvips/JXL/引擎提供实际宽高、帧像素总数、当前上限、桌面设置与CLI `--max-pixels`入口；硬编尺寸报错给出源及处理后尺寸，提示资源预算不改变硬编范围。新增 `examples/nvidia-avif-8k.json`、`examples/intel-avif-8k.json`（明确sRGB转换、inside缩到8192方框、本图为6144×8192），加入发布清单。其他比例仍可能出现奇数边，按原准入拒绝，不自动裁切。原JPEG为progressive，不能走当前严格baseline420 JPEG硬解后端；本轮AVIF走软件JPEG/ICC/缩放→所选硬件AV1。
+- **最终真实原图验收。** `python -B scripts/large_jpeg_acceptance.py 'Machi 馬吉 - The Herta Swimsuit (1).jpg' --out out/v44-large-jpeg-verified`：[结果](out/v44-large-jpeg-verified/results.json)全部11项符合预期（7项明确准入拒绝、4项成功），检查失败无成品、成功输出哈希、显式后端、源/EXE前后哈希。JXL **41,745,098 B**（比原JPEG小14.971%），还原 **49,095,241 B**且逐字节相同；NVIDIA/Intel AVIF分别 **3,418,953/4,656,120 B**，均6144×8192，生产独立全解码和Pillow再次全解码通过，执行约2639/2785ms。单轮耗时仅诊断，未做等画质或性能结论。初跑 `out/v44-large-jpeg-final/` 的Intel失败保留作历史，不冒充最终通过报告；合成失败流在 `out/v44-intel-large-before/`，修复后诊断在 `out/v44-intel-large-after/`。
+- **回归与二进制。** 新增budget/尺寸/奇数边单测、level位唯一改变/20–23范围/损坏拒绝/幂等/av1C同步/小图不变单测，以及ignored `intel_large_portrait_avif_has_independent_full_decode`，合成50MP NV12/P010覆盖8/10位、主机输入硬编和D3D11 surface转码，两种都独立软件全解码。最终release双程序构建完成：CLI **9,144,832 B**，SHA-256 `a4dfded2bb1e067dd370e7843c5c05bceb45893bde56d8aa41e7035c18a049a0`；desktop **31,827,968 B**，SHA-256 `5d9a037690423b8337961fff760b6eaad391f44442da50f05942e332925c48f6`。最终 `cargo fmt --all --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`、`cargo test --offline --workspace --all-targets --quiet -- --include-ignored --test-threads=1` 全部通过，0 failed / 0 ignored；打包器5项单测通过。修改的17份文本按10份原范围前后检查及其余7份检查，0编码问题/0排除，报告在 `out/v44-diagnosis/health-{before,after,added}.json`。最终源码差异已对冻结基线自审；未做真实桌面点击。
+- **后续边界。** 使用方法与可复跑命令见[大图指南](docs/LARGE-IMAGES.md)。本轮不改变100MP/4096MiB默认，不削减尚无依据的JXL内存估计。若要让原尺寸AVIF硬编成功，需要另行实现标准网格/分块容器及多tile预算、ICC/变换与独立读取器契约；不能直接把8192常量调大。Maximum parameters也受外部读取器尺寸/资源能力限制。本机此驱动验证不能外推所有设备。软件高位深、GPU跨格式颜色转换等既有未完成项保持。
+
 ## 2026-12-17 · v42 正式发布 · Windows x64 便携包与源码推送（已发布）
 
 按用户授权确认今日有益改动落盘并发布。相对公共 `main` 的 v32 快照，工作区保留了 v33–v42 的源码、回归测试、示例与可复跑脚本；v43 Wuffs 负结果仅保留在忽略的 `out/`，不进入源码提交或发布包。未开子智能体，未将 GitHub 凭据写入文件、命令产物或包内。

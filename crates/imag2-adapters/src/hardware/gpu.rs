@@ -179,7 +179,10 @@ fn geometry(job: &ImageJob, info: &ImageInfo, limit: u64) -> Result<(u32, u32, u
         {
             return Err(Error::coded(
                 ErrorKind::UnsupportedFormat,
-                "hardware AVIF/HEIC requires even output dimensions in 256..8192; adjust crop or resize",
+                format!(
+                    "hardware AVIF/HEIC processed output is {}×{} (source {}×{}); requires even output dimensions in 256..8192, subject to device limits. Add an explicit resize or crop; raising --max-pixels or --memory-mb does not change encoder dimensions. An inside resize can still round one edge to an odd number; check both output edges",
+                    dims.0, dims.1, info.width, info.height
+                ),
             ));
         }
     }
@@ -1193,6 +1196,36 @@ mod alpha_policy_tests {
         let plain = job(Some(Operation::Rotate { degrees: 90 }));
         let error = geometry(&plain, &info(true), 100_000_000).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::UnsupportedFormat);
+    }
+
+    #[test]
+    fn large_source_requires_explicit_even_resize_separate_from_pixel_budget() {
+        let mut source = info(false);
+        source.width = 8742;
+        source.height = 11656;
+        let plain = job(None);
+        let error = geometry(&plain, &source, 120_000_000).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnsupportedFormat);
+        for detail in ["8742×11656", "256..8192", "explicit resize", "--max-pixels"] {
+            assert!(error.to_string().contains(detail), "{error}");
+        }
+        let resize = job(Some(Operation::Resize {
+            width: 8192,
+            height: 8192,
+            fit: Fit::Inside,
+            upscale: false,
+        }));
+        let (width, height, _) = geometry(&resize, &source, 120_000_000).unwrap();
+        assert_eq!((width, height), (6144, 8192));
+        assert_eq!(
+            geometry(&resize, &source, 100_000_000).unwrap_err().kind(),
+            ErrorKind::BudgetExceeded
+        );
+        source.width = 8743; // Aspect-fit rounding yields an odd width, which stays rejected.
+        assert_eq!(
+            geometry(&resize, &source, 120_000_000).unwrap_err().kind(),
+            ErrorKind::UnsupportedFormat
+        );
     }
 
     #[test]

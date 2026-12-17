@@ -163,6 +163,8 @@ v42 对同一 full-range BT.601 JPEG 色彩桥的 RGB→NV12 与 NV12→RGB 启�
 | `max_input_bytes` | 536,870,912 | 单文件上限 |
 | `max_files` | 100,000 | 批次上限 |
 
+约 1 亿像素的原图（例如 8742×11656 = 101,896,752）会超过默认像素上限。桌面设置“像素上限”或 CLI `--max-pixels 120000000`，内存预算仍独立生效；严格 JPEG→JXL 本图估算 9768 MiB，可显式使用 `--memory-mb 12288`。缩小输出不会免除原图准入；AVIF/HEIC 还要求最终偶数尺寸 256–8192。新报错给出实际尺寸、像素数与设置入口，不自动放宽预算或缩图。Intel 超过 35,651,584 像素的本地单关键帧 AV1 若自动写出未定义 level 7.x，会在封装前规范化为 Maximum parameters（31），不改压缩图像数据；输出仍独立完整解码。详见[大图指南](LARGE-IMAGES.md)及两家[显式缩放示例](../examples/nvidia-avif-8k.json)。
+
 `collision` = `error` / `skip` / `number`；源文件（含硬链接与大小写变体）永远受保护。输出先写目标目录内的临时文件，独立验证后 `persist_noclobber` 原子提交；取消或失败自动清理。
 
 ## 7. 命令行参数

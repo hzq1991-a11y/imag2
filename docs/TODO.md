@@ -1,5 +1,16 @@
 # imag2 TODO
 
+## v44 大图修复与发布 · 101.9MP JPEG 与 Intel 大图 AV1（2026-12-17，已发布）
+
+- [x] 独自复现指定Machi原图：8742×11656、101,896,752像素，JPEG独立完整解码正常。定位默认100MP像素限制、JXL约9768MiB估计超过4GiB、原尺寸AVIF超过8192三项独立准入。120MP/12GiB下JXL原尺寸重构并恢复与原JPEG SHA-256完全相同；原片未改。
+- [x] 显式缩到6144×8192后进一步复现Intel AVIF独立解码失败：oneVPL写出未定义`seq_level_idx=23`，FFmpeg/libaom给出精确原因。按AV1 Annex A对本地Intel大于35,651,584像素、受限Main单关键帧、level20–23输出规范化为31，容器av1C同步；只改level位，外部输入/NVIDIA/HEVC/小图不变，保留完整回读门禁。NV12/P010 8/10位与surface转码实机回归通过。
+- [x] 改进libvips/JXL/引擎像素预算错误和硬编尺寸错误，显示实际数字与设置入口；新增两家显式8K缩放AVIF示例和发布清单条目、可复跑 `scripts/large_jpeg_acceptance.py`、[大图指南](LARGE-IMAGES.md)。
+- [x] 最终release真实图11项验收全部符合预期：[报告](../out/v44-large-jpeg-verified/results.json)。7项准入拒绝、JXL与JPEG恢复、双厂商8K AVIF共4项成功；JXL小14.971%，两家AVIF均由独立生产读取器和Pillow完整解码，源/EXE哈希未变。release CLI/desktop已构建，公开版本更新为 v44。
+- [x] 最终fmt、严格离线Clippy、全工作区含ignored串行回归通过（0失败/0忽略）；打包器5项单测通过，17份改动文本编码卫生0问题/0排除。未做真实桌面点击。
+- [x] 构建v44 Windows x64便携包，附更新后的v44说明、大图指南与两家8K示例；独立解压验包通过：程序字节与最终构建一致、doctor运行库、软件sRGB PNG、两家HEIC Alpha编码及独立解码与Alpha检查、桌面启动保持正常，并用包内CLI对真实101.9MP样张再次通过11项验收。
+- [x] 将v44源码、测试、脚本、示例和文档同步到GitHub main，发布带Windows x64 ZIP的v44 Release；发布后核验远端commit/tree、发布元数据与下载资产SHA-256。精确提交、资产校验和与报告见本节下方发布记录及[交接](../HANDOFF.md)。
+- [ ] 原尺寸大于8192的AVIF/HEIC硬编需另立标准grid/tile容器及预算/颜色/变换/独立回读契约；不可仅放宽尺寸常量。Maximum parameters大图的其他驱动/读取器兼容，以及更多比例和大图元数据样本待扩充。当前inside示例遇奇数结果仍明确拒绝，不自动裁切或降低分辨率。
+
 ## v42 发布 · Windows x64 便携包与 GitHub 源同步（2026-12-17）
 
 - [x] 确认今日有益源码/测试/示例/脚本与 v33–v42 验收一致并落盘；v43 Wuffs 候选在忽略的 `out/` 归档、不进入提交/发布。无新生产依赖，公开版本定为 v42，保留 v42 的严格准入、Auto 与质量语义。

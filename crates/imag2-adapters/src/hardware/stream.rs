@@ -137,6 +137,38 @@ pub(super) fn mux(
 
 type Item<'a> = (Vec<u8>, Vec<&'a [u8]>);
 
+/// oneVPL can auto-label >35.65MP images with undefined levels 7.0..7.3.
+/// Annex A instead provides level 31 (Maximum parameters) for large stills.
+/// Only locally encoded Intel streams call this, before av1C is derived. The
+/// complete single-key-frame profile is checked first; entropy bytes stay intact.
+pub(super) fn intel_large_av1_level(data: &mut [u8], size: (u32, u32), depth: u8) -> Result<bool> {
+    if u64::from(size.0) * u64::from(size.1) <= 35_651_584 {
+        return Ok(false);
+    }
+    av1(data, size, depth)?;
+    let mut offset = 0;
+    while offset < data.len() {
+        let kind = data[offset];
+        let (start, end) = avif::obu_range(&data[offset..], 1, (data.len() - offset) as u64)?;
+        if kind == 0x0a {
+            let payload = &mut data[offset + start..offset + end];
+            // General Main header, no timing/delay or additional operating points.
+            // Its level occupies bits 24..29; keep the existing tier bit and all
+            // remaining syntax (31 and 20..23 all carry the same tier field).
+            if payload.len() >= 4
+                && payload[..3] == [0, 0, 0]
+                && (20..=23).contains(&(payload[3] >> 3))
+            {
+                payload[3] |= 31 << 3;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        offset += end;
+    }
+    Err(unsupported())
+}
+
 fn av1(mut data: &[u8], (w, h): (u32, u32), depth: u8) -> Result<Item<'_>> {
     let mut config = None;
     let mut parts = Vec::new();
@@ -263,6 +295,53 @@ mod tests {
         fs::write(&input, data).unwrap();
         let layout = codec.inspect(&input, &Default::default()).unwrap();
         extract(codec, &input, &layout).unwrap()
+    }
+
+    #[test]
+    fn intel_large_level_changes_only_the_undefined_level_bits() {
+        // Actual oneVPL 6144x8192 sequence header, followed by a bounded key-frame stub.
+        let mut stream = vec![0x12, 0, 0x0a, 16];
+        stream.extend_from_slice(&[
+            0, 0, 0, 187, 252, 95, 252, 127, 252, 2, 78, 136, 8, 104, 8, 160,
+        ]);
+        stream.extend_from_slice(&[0x32, 1, 0x10]);
+        let original = stream.clone();
+        assert!(intel_large_av1_level(&mut stream, (6144, 8192), 8).unwrap());
+        let changed: Vec<_> = stream
+            .iter()
+            .zip(&original)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(changed, vec![7]);
+        assert_eq!(stream[7] >> 3, 31);
+        assert_eq!(stream[7] & 7, original[7] & 7);
+        let (config, _) = av1(&stream, (6144, 8192), 8).unwrap();
+        assert_eq!(config[1] & 31, 31);
+        assert!(!intel_large_av1_level(&mut stream, (6144, 8192), 8).unwrap());
+        for level in 16..=31 {
+            let mut candidate = original.clone();
+            candidate[7] = (level << 3) | (candidate[7] & 7);
+            let before = candidate.clone();
+            let changed = intel_large_av1_level(&mut candidate, (6144, 8192), 8).unwrap();
+            assert_eq!(changed, (20..=23).contains(&level));
+            if !changed {
+                assert_eq!(candidate, before);
+            }
+        }
+        let mut invalid = original.clone();
+        invalid.pop();
+        let before = invalid.clone();
+        assert!(intel_large_av1_level(&mut invalid, (6144, 8192), 8).is_err());
+        assert_eq!(invalid, before);
+        for sample in [avif::SAMPLE, avif::SAMPLE_10] {
+            let mut stream = fixture(Av1, sample);
+            let original = stream.clone();
+            let depth = if sample == avif::SAMPLE { 8 } else { 10 };
+            assert!(!intel_large_av1_level(&mut stream, SIZE, depth).unwrap());
+            assert_eq!(stream, original);
+        }
     }
 
     #[test]

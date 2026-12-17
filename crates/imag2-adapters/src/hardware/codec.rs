@@ -697,6 +697,97 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires Intel AV1 hardware and libvips; full-decodes a 50MP portrait"]
+    fn intel_large_portrait_avif_has_independent_full_decode() {
+        for depth in [8, 10] {
+            intel_large_portrait(depth);
+        }
+    }
+
+    fn intel_large_portrait(depth: u8) {
+        let size = (6144, 8192);
+        let pixels = size.0 as usize * size.1 as usize;
+        let mut yuv = vec![128; pixels * 3 / 2];
+        for (y, row) in yuv[..pixels].chunks_exact_mut(size.0 as usize).enumerate() {
+            row.fill(16 + (y / 64 % 220) as u8);
+        }
+        if depth == 10 {
+            yuv = yuv
+                .iter()
+                .flat_map(|&v| (u16::from(v) << 8).to_le_bytes())
+                .collect();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("intel-6144x8192.avif");
+        let options = EncodeOptions {
+            format: ImageCodec::Av1,
+            depth,
+            quality: 88,
+            speed: Speed::Balanced,
+            chroma: Chroma::Cs420,
+            quantization: Quantization::Standard,
+        };
+        let cancel = CancellationToken::default();
+        Vendor::Intel
+            .encode_yuv(&yuv, size, &path, options, &cancel)
+            .unwrap();
+        drop(yuv);
+        if let Some(root) = env::var_os("IMAG2_LARGE_AVIF_DIR") {
+            fs::create_dir_all(&root).unwrap();
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(Path::new(&root).join(format!("intel-6144x8192-{depth}.avif")))
+                .unwrap();
+            std::io::copy(&mut fs::File::open(&path).unwrap(), &mut output).unwrap();
+        }
+        let vips = VipsBackend::load(None, 2).unwrap();
+        let decoded = verify(
+            &vips,
+            &path,
+            size,
+            options,
+            &SchedulerConfig::default(),
+            &cancel,
+        )
+        .unwrap()
+        .into_rgb8();
+        assert_eq!(decoded.dimensions(), size);
+        for y in [0, 1024, 4096, 8191] {
+            let expected = ((16 + (y / 64 % 220)) as f32 - 16.) * 255. / 219.;
+            for value in decoded.get_pixel(3072, y).0 {
+                assert!((f32::from(value) - expected).abs() <= 4.);
+            }
+        }
+        drop(decoded);
+        let layout = options
+            .format
+            .inspect(&path, &SchedulerConfig::default())
+            .unwrap();
+        let region = super::super::yuv::Region::plan(&layout, depth, &[]).unwrap();
+        let direct = dir.path().join("direct.avif");
+        Vendor::Intel
+            .transcode(
+                (ImageCodec::Av1, &path, &layout),
+                &region,
+                &direct,
+                options,
+                &cancel,
+            )
+            .unwrap();
+        let decoded = verify(
+            &vips,
+            &direct,
+            size,
+            options,
+            &SchedulerConfig::default(),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!((decoded.width(), decoded.height()), size);
+    }
+
+    #[test]
     fn libheif_source_decode_keeps_the_coded_geometry_of_a_clean_aperture() {
         let library = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../third_party/heif-verify/bin/heif.dll");

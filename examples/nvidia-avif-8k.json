@@ -1,0 +1,14 @@
+{
+  "schema_version": 4,
+  "name": "NVIDIA AVIF · explicit fit inside 8192px (check even edges)",
+  "nodes": [
+    {"id":"source","inputs":[],"kind":{"type":"source"}},
+    {"id":"resize","inputs":["source"],"kind":{"type":"operation","operation":{
+      "type":"resize","width":8192,"height":8192,"fit":"inside","upscale":false
+    }}},
+    {"id":"gpu","inputs":["resize"],"kind":{"type":"export","export":{
+      "encoder":{"format":"avif","quality":88,"bit_depth":8,"chroma":"cs420","speed":"balanced"},
+      "metadata":"strip","color":"convert_srgb","backend":"nvidia","naming":"{stem}_8k_nvidia.{ext}"
+    }}}
+  ]
+}

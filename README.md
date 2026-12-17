@@ -4,7 +4,7 @@
 
 当前版本 **v44**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
 
-**v44 已发布 · 大图修复**：约 1 亿像素的相机 JPEG 可能先触发默认像素/内存预算，而非解码器损坏。新增可操作的尺寸/预算提示、显式 8K AVIF 缩放示例，并修正 Intel 超大单帧 AV1 自动写出未定义 level 7.x 导致独立解码失败的问题；保留独立完整验证与原有默认限制。原因、命令和边界见[大图指南](docs/LARGE-IMAGES.md)；Windows x64 便携包见 [v44 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44)。
+**v44 已发布 · 大图修复**：约 1 亿像素的相机 JPEG 可能先触发默认像素/内存预算，而非解码器损坏。新增可操作的尺寸/预算提示、显式 8K AVIF 缩放示例，并修正 Intel 超大单帧 AV1 自动写出未定义 level 7.x 导致独立解码失败的问题；保留独立完整验证与原有默认限制。原因、命令和边界见[大图指南](docs/LARGE-IMAGES.md)；Windows x64 便携包见 [v44 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44)。发布包已于 2026-12-17 用 High 完整性构建上下文重编并在本机签名，交付文件为正常 Medium；这是项目专用自签名证书而非公共 CA，UAC 仍为 `asInvoker`，其他机器可能仍警告。当前校验值、签名边界与替换记录见[交接](HANDOFF.md)。
 
 **v33 本机验收完成，尚未发布**：新增显式 Intel JPEG 硬件编解码，以及本项目规范双 item HEIC Alpha 的 NVIDIA/Intel 8/10 位双图硬解。格式、严格 Clippy、全工作区含 ignored 硬件测试、release 双程序构建及 CLI 验收已通过；验证与性能结论仅针对本机已测样本和配置。
 

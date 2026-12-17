@@ -1,6 +1,15 @@
 # imag2 TODO
 
-## v44 大图修复与发布 · 101.9MP JPEG 与 Intel 大图 AV1（2026-12-17，已发布）
+## v44 发布包高完整性重编、本机签名与 GitHub 资产替换（2026-12-17，当前）
+
+- [x] 回查发布链发现旧 v44 EXE、ZIP 与解压副本继承 Low 完整性标签且未签名；确认不是 101.9MP 大图修复回退。用 High Mandatory Level 管理员上下文 `cargo clean` 指定的 CLI/桌面包并离线 release 重编/重链，实际 71 秒完成；不是仅给旧 EXE 补签。应用源码、依赖、默认行为与 v44 标签不改。
+- [x] 在正常 Medium 完整性暂存区生成 imag2 专用 RSA-3072 SHA-256 代码签名证书（不可导出私钥，SHA-1 `E2D8473C35B110440550199C5287E7E73D449BF4`），通过 Windows SDK `signtool` 给两个新 EXE 加 Authenticode 签名与 DigiCert 时间戳，`signtool verify /pa /v` 无警告/错误；仅本机 CurrentUser Root 信任公钥，私钥不入库/包/日志。
+- [x] 把签名 EXE 回填 `target/release` 并设 Medium，重打包 `out/release-v44/imag2-v44-windows-x64.zip`：35,566,157 B、174 条目，SHA-256 `3798641f018e6b1bc23352fd0de5a42cf5713a979f505bf07b4f24b5982ede4a`，Medium。CLI 9,152,752 B / `30bc4843bb55dd482942834247a9beb7aa713eae018e13aa707205fe00a13fe7`；desktop 31,835,888 B / `473186bb76a77462b7c09c99d1f0e952fba49f10e476f5be35866bc73729693c`。旧 Low 未签名 ZIP（35,552,919 B / `acd706add4d0e56769a0b4929952e2b268a5cd1383983c4ba5202f9bc554d51f`）与旧元数据只留 `out/release-v44/archive/` 历史。
+- [x] 独立正常完整性目录验收新签名 ZIP：包内 EXE 与最终签名构建字节相同、Authenticode Valid、Medium；doctor/软件 sRGB PNG/两家 HEIC Alpha 独立解码及 Alpha 检查/桌面存活5秒通过；包内新 CLI 再跑原图全部 11 项（7 准入拒绝、JXL 重构与逐字节恢复、两家 8K AVIF 成功）且源/EXE 前后未变。证据见[高完整性绑定](../out/release-v44-high/high-integrity-release.json)、[验包](../out/release-v44-high/verification.json)、[真实大图](../out/release-v44-high/large-jpeg-results.json)。
+- [x] 更新 GitHub v44 Release 正文并保持标签指向旧发布提交 `46c3904a74d1ce92c4c2df38980e44a079618cf6`：上传并核对新 ZIP 后才删旧资产；新 ZIP 资产 id `896394904` 最终名仍为 `imag2-v44-windows-x64.zip`，服务端大小/digest 与本地一致；另上传公钥 `imag2-v44-local-code-signing.cer`（资产 `896396626`、1,114 B、SHA-256 `ef1504da7db82c3a075be6d3cd6d9fc1cffb5cb07c8eff6e91b946c2d64a2125`）。匿名下载新 ZIP/证书均与本地和远端 digest 一致；详见[新发布记录](../out/release-v44/github-release.json)、[替换绑定](../out/release-v44-high/github-replacement.json)和[远端源码核验](../out/release-v44-high/remote-source-verification.json)。
+- [ ] 当前是**本机自签名**，不是公开可信 CA/云端构建证明；其他机器仍可能警告，只有本机 CurrentUser 信任。两个 imag2 EXE 已签，第三方 DLL/ZIP 未签；UAC 仍 `asInvoker`（交付 Medium、构建 High，不自动提权）。若要面向所有用户消除警告，需另取公共信任的代码签名或可验证发布流水线；重新编译会覆盖签名。
+
+## v44 大图修复与发布 · 101.9MP JPEG 与 Intel 大图 AV1（2026-12-17，应用修复已发布；初版资产已被上节替换）
 
 - [x] 独自复现指定Machi原图：8742×11656、101,896,752像素，JPEG独立完整解码正常。定位默认100MP像素限制、JXL约9768MiB估计超过4GiB、原尺寸AVIF超过8192三项独立准入。120MP/12GiB下JXL原尺寸重构并恢复与原JPEG SHA-256完全相同；原片未改。
 - [x] 显式缩到6144×8192后进一步复现Intel AVIF独立解码失败：oneVPL写出未定义`seq_level_idx=23`，FFmpeg/libaom给出精确原因。按AV1 Annex A对本地Intel大于35,651,584像素、受限Main单关键帧、level20–23输出规范化为31，容器av1C同步；只改level位，外部输入/NVIDIA/HEVC/小图不变，保留完整回读门禁。NV12/P010 8/10位与surface转码实机回归通过。
@@ -9,7 +18,7 @@
 - [x] 最终fmt、严格离线Clippy、全工作区含ignored串行回归通过（0失败/0忽略）；打包器5项单测通过，17份改动文本编码卫生0问题/0排除。未做真实桌面点击。
 - [x] 构建v44 Windows x64便携包，附更新后的v44说明、大图指南与两家8K示例；独立解压验包通过：程序字节与最终构建一致、doctor运行库、软件sRGB PNG、两家HEIC Alpha编码及独立解码与Alpha检查、桌面启动保持正常，并用包内CLI对真实101.9MP样张再次通过11项验收。
 - [x] 将v44源码、测试、脚本、示例和文档同步到GitHub main，发布带Windows x64 ZIP的v44 Release；发布后核验远端commit/tree、发布元数据与下载资产SHA-256。精确提交、资产校验和与报告见本节下方发布记录及[交接](../HANDOFF.md)。
-- [x] 正式资产 `out/release-v44/imag2-v44-windows-x64.zip`：35,552,919 B、174条目，SHA-256 `acd706add4d0e56769a0b4929952e2b268a5cd1383983c4ba5202f9bc554d51f`。发布提交 `46c3904a74d1ce92c4c2df38980e44a079618cf6`、tree `abc2b34053871c06162c202e706e793a6f162c95`、标签v44同提交；[公开Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44) id `486551364` 于 `2026-12-17T15:01:00Z` 发布，服务端与匿名下载回读摘要一致。最终独立验包、包内CLI真实图11项验收与凭据安全说明见[交接](../HANDOFF.md)顶部v44发布记录；两份最终文档的编码卫生另作收尾复检。
+- [x] 初版资产（历史，已被上述 High 重编/签名包替换）曾为 `out/release-v44/imag2-v44-windows-x64.zip`：35,552,919 B、174条目，SHA-256 `acd706add4d0e56769a0b4929952e2b268a5cd1383983c4ba5202f9bc554d51f`。发布提交 `46c3904a74d1ce92c4c2df38980e44a079618cf6`、tree `abc2b34053871c06162c202e706e793a6f162c95`、标签v44同提交；[公开Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44) id `486551364` 于 `2026-12-17T15:01:00Z` 首次发布。旧包独立验包与包内CLI真实图11项验收保留作历史，不当作当前签名资产证据；当前结果见[交接](../HANDOFF.md)顶部。
 - [ ] 原尺寸大于8192的AVIF/HEIC硬编需另立标准grid/tile容器及预算/颜色/变换/独立回读契约；不可仅放宽尺寸常量。Maximum parameters大图的其他驱动/读取器兼容，以及更多比例和大图元数据样本待扩充。当前inside示例遇奇数结果仍明确拒绝，不自动裁切或降低分辨率。
 
 ## v42 发布 · Windows x64 便携包与 GitHub 源同步（2026-12-17）

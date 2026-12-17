@@ -4,7 +4,7 @@
 
 - [x] 确认今日有益源码/测试/示例/脚本与 v33–v42 验收一致并落盘；v43 Wuffs 候选在忽略的 `out/` 归档、不进入提交/发布。无新生产依赖，公开版本定为 v42，保留 v42 的严格准入、Auto 与质量语义。
 - [x] 完成最终 release CLI/桌面构建与回归，生成 `out/release-v42/imag2-v42-windows-x64.zip`（35,545,112 B，171 条目，SHA-256 `4a68ef4243b9ba32b644ca38a4fe37d28638afe21f6a77077745966b0af82129`）。发布说明补全 v34–v43 边界，便携包新增 `examples/nvidia-jpeg.json`；打包器 5 项测试通过。
-- [x] 独立解压验包：最终 EXE 与包内字节相同，`doctor` 识别 libvips 8.19.0、libjxl 0.13.0，软件 sRGB 转换成功，NVIDIA/Intel HEIC Alpha 编解码与透明通道检查通过，桌面存活 5 秒；[报告](../out/release-v42-verify/verification.json)。源码与资产发布到 [v42 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v42) 及 `main`，提交/在线资产摘要见[交接](../HANDOFF.md)。
+- [x] 独立解压验包：最终 EXE 与包内字节相同，`doctor` 识别 libvips 8.19.0、libjxl 0.13.0，软件 sRGB 转换成功，NVIDIA/Intel HEIC Alpha 编解码与透明通道检查通过，桌面存活 5 秒；[报告](../out/release-v42-verify/verification.json)。源码与资产发布到 [v42 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v42) 及 `main` 功能发布提交 `76e7f7d`，之后另有仅更新文档的发布记录提交；公开下载回读哈希与本地 ZIP 一致。提交/在线资产摘要见[交接](../HANDOFF.md)。
 - [ ] 后续仍按 HANDOFF 的未完成边界推进：GPU surface 内的跨格式颜色转换、独立 decoder/encoder/跨厂商组合、GPU 缩放/高位深中间帧等均未因本次发布变成已实现；Wuffs v0.3.6 无 PNG 编码器的负结果仍有效。
 
 ## v43 未合入实验 · google/wuffs PNG 输入解码候选（2026-12-17）

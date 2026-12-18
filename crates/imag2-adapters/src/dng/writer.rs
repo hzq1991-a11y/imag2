@@ -477,7 +477,13 @@ pub(super) fn write(
                 let bits = raw.bits_per_sample[0];
                 let encoded = if raw.compression == 34892 {
                     jpeg::baseline(&data, width, rows)?;
-                    jxl.encode_jpeg(&data, effort, jpeg::output_limit(data.len()), cancel)?
+                    jxl.encode_jpeg(
+                        &data,
+                        effort,
+                        jpeg::output_limit(data.len()),
+                        threads,
+                        cancel,
+                    )?
                 } else {
                     let pixels = match raw.compression {
                         7 => ljpeg::decode(&data, width * rows * 3, bits as u8, order, cancel)?,

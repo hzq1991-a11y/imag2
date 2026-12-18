@@ -16,7 +16,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("usage: preview_latency REPORT [THREADS]")?,
     );
     let mut scheduler = SchedulerConfig::default();
-    scheduler.backend_threads = SchedulerConfig::recommended_threads(scheduler.file_workers);
     if let Some(n) = args.next() {
         scheduler.backend_threads = n.to_str().ok_or("invalid threads")?.parse()?;
     }

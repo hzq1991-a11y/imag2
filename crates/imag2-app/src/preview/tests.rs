@@ -682,7 +682,8 @@ fn native_preview_converts_preserved_p3_for_display_and_honors_operation_order()
     assert_eq!((image.rgba[3], image.rgba[7]), (70, 230));
     // An independent native export with an explicit second display conversion
     // checks that the service does not show P3 samples as if they were sRGB.
-    let vips = imag2_adapters::VipsBackend::load(None, 2).unwrap();
+    let vips = imag2_adapters::VipsBackend::load(None, SchedulerConfig::default().backend_threads)
+        .unwrap();
     let p3 = dir.path().join("export.png");
     vips.execute(
         &ImageJob {

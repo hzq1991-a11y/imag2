@@ -780,7 +780,7 @@ mod tests {
     #[test]
     #[ignore = "requires pinned libvips >=8.19"]
     fn native_memory_handoff_is_independent_of_source_and_preserves_transparent_rgb() {
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let mut job = request(&directory.path().join("must-not-exist.jxl"));
         let limits = SchedulerConfig::default();
@@ -853,7 +853,7 @@ mod tests {
     #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
     fn native_memory_and_file_color_graphs_agree_and_gray_profiles_keep_gray_samples() {
         use image::ImageEncoder;
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("p3.png");
         let profile = include_bytes!("../../tests/fixtures/icc/DisplayP3.icc").to_vec();
@@ -921,7 +921,7 @@ mod tests {
     #[test]
     #[ignore = "requires pinned libvips >=8.19"]
     fn native_memory_preflight_and_limits_reject_without_creating_output() {
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let mut job = request(&directory.path().join("absent.jxl"));
         let pixels = DynamicImage::ImageRgba8(rgba());

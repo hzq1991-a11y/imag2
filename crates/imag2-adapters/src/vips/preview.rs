@@ -180,7 +180,7 @@ mod tests {
     }
 
     fn check_rotated_profile(path: &Path, mut encoder: impl ImageEncoder) {
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         encoder
             .set_icc_profile(include_bytes!("../../tests/fixtures/icc/DisplayP3.icc").to_vec())
             .unwrap();
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
     fn untagged_srgb_thumbnail_matches_original_alpha_resampling() {
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let pixels = RgbaImage::from_fn(512, 153, |x, y| {
             Rgba([

@@ -1139,7 +1139,7 @@ fn raster_nonidentity_xmp_orientation_and_dtd_are_explicitly_unsupported() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with JPEG/PNG/WebP/TIFF codecs"]
 fn native_metadata_cross_container_bytes_and_jpeg_png_jpeg_round_trip() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     exif_xmp_matrix(&backend);
     jpeg_png_jpeg_chain(&backend);
     photoshop_matrix(&backend);
@@ -1147,7 +1147,7 @@ fn native_metadata_cross_container_bytes_and_jpeg_png_jpeg_round_trip() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with JPEG/PNG/WebP/TIFF codecs"]
 fn native_metadata_orientation_pixels_and_independent_icc_policy() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     // Native libjpeg and the independent Rust JPEG decoder can round RGB by a
     // few levels. Geometry, normalized EXIF bytes, dimensions and alpha are exact.
     orientation_pixels(&backend, 3);
@@ -1156,7 +1156,7 @@ fn native_metadata_orientation_pixels_and_independent_icc_policy() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with JPEG/PNG/WebP/TIFF codecs"]
 fn native_metadata_rejections_preserve_source_and_precede_output_creation() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     unsupported_layouts(&backend);
     malformed_exif(&backend);
     duplicate_and_corrupt(&backend);
@@ -1165,7 +1165,7 @@ fn native_metadata_rejections_preserve_source_and_precede_output_creation() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with JPEG/PNG/WebP/TIFF codecs"]
 fn native_metadata_decompression_and_source_byte_budgets_are_enforced() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     metadata_budgets(&backend);
     large_raw_profile(&backend);
 }

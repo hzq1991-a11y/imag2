@@ -244,10 +244,9 @@ fn command_line_preserves_unicode_paths_and_options() {
     assert!(options.no_recursive);
     assert_eq!(
         options.adapters.backend_threads,
-        imag2_app::SchedulerConfig::recommended_threads(
-            imag2_app::SchedulerConfig::default().file_workers
-        )
+        imag2_app::SchedulerConfig::default().backend_threads
     );
+    assert_eq!(options.adapters.backend_threads, 4);
     assert_eq!(
         options.adapters.jxl_library,
         Some(PathBuf::from("C:\\codecs\\jxl.dll"))

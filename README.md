@@ -2,7 +2,9 @@
 
 **流程优先的 Windows x64 原生批量图像工作站**：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。把硬件编解码、无损归档、逐字节重构和完整 libvips 参数放进同一个可预览、可预检、可批量恢复的图形界面。
 
-当前版本 **v44**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
+当前公开版本 **v44**：[下载最新 Release](https://github.com/hzq1991-a11y/imag2/releases/latest) · [完整文档](docs/) · [许可证](COPYING)
+
+**本地候选 v47（未推送）**：每任务默认内部线程固定为 **4**，不再按 CPU/文件 worker 自动分摊；文件 worker 默认仍为 2，`--workers 6` 且不传 `--backend-threads` 时即 **6×4**，显式 `--backend-threads` 仍可 1..64。已构建并在本机签名、独立验包（CLI/桌面默认 4、软件/硬件/桌面启动全部通过）。本地包 `out/release-v47/imag2-v47-windows-x64.zip`，SHA-256 `419d82a435c0355f14136082ac34994e242d11a3c698f1ead22ac8c3d52069cc`；为本地自签名（非公共 CA），详情见[交接](HANDOFF.md)顶部与[参数](docs/PARAMETERS.md)。
 
 **v44 已发布 · 大图修复**：约 1 亿像素的相机 JPEG 可能先触发默认像素/内存预算，而非解码器损坏。新增可操作的尺寸/预算提示、显式 8K AVIF 缩放示例，并修正 Intel 超大单帧 AV1 自动写出未定义 level 7.x 导致独立解码失败的问题；保留独立完整验证与原有默认限制。原因、命令和边界见[大图指南](docs/LARGE-IMAGES.md)；Windows x64 便携包见 [v44 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44)。发布包已于 2026-12-17 用 High 完整性构建上下文重编并在本机签名，交付文件为正常 Medium；这是项目专用自签名证书而非公共 CA，UAC 仍为 `asInvoker`，其他机器可能仍警告。当前校验值、签名边界与替换记录见[交接](HANDOFF.md)。
 

@@ -741,7 +741,7 @@ mod tests {
                 .unwrap();
             std::io::copy(&mut fs::File::open(&path).unwrap(), &mut output).unwrap();
         }
-        let vips = VipsBackend::load(None, 2).unwrap();
+        let vips = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let decoded = verify(
             &vips,
             &path,

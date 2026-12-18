@@ -4,7 +4,10 @@
 //! `codestream_header.h`, and `color_encoding.h`. C enums deliberately use
 //! `c_int`: an unexpected native discriminant must never create an invalid
 //! Rust enum. The caller must retain the main Library longer than PixelApi.
-use super::{Api, Decoder, Encoder, decoder_status, grow_buffer, symbol};
+use super::{
+    Api, Decoder, Encoder, decoder_status, grow_buffer, symbol,
+    threads::{Runner, SetParallelRunner, ThreadApi, check_threads},
+};
 use imag2_core::{CancellationToken, Error, ErrorKind, ImageInfo, Result, SchedulerConfig};
 use image::{DynamicImage, GrayAlphaImage, GrayImage, RgbaImage};
 use libloading::Library;
@@ -12,7 +15,7 @@ use std::{
     borrow::Cow,
     ffi::{c_int, c_void},
     path::Path,
-    ptr::{self, NonNull},
+    ptr,
 };
 
 mod strip;
@@ -206,19 +209,6 @@ type AddImageFrame =
 type SetFrameDistance = unsafe extern "C" fn(*mut c_void, f32) -> c_int;
 type SetExtraDistance = unsafe extern "C" fn(*mut c_void, usize, f32) -> c_int;
 type DistanceFromQuality = unsafe extern "C" fn(f32) -> f32;
-type ParallelInit = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
-type ParallelFunction = unsafe extern "C" fn(*mut c_void, u32, usize);
-type ParallelRunner = unsafe extern "C" fn(
-    *mut c_void,
-    *mut c_void,
-    ParallelInit,
-    ParallelFunction,
-    u32,
-    u32,
-) -> c_int;
-type SetParallelRunner =
-    unsafe extern "C" fn(*mut c_void, Option<ParallelRunner>, *mut c_void) -> c_int;
-type CreateRunner = unsafe extern "C" fn(*const c_void, usize) -> *mut c_void;
 
 /// RGB files return RGBA8. Gray files return L8/LA8 so their actual GRAY ICC
 /// remains valid; callers must not attach it to a converted RGB buffer.
@@ -1075,93 +1065,6 @@ impl Header {
     }
 }
 
-struct ThreadApi {
-    create: CreateRunner,
-    destroy: super::Destroy,
-    run: ParallelRunner,
-    // Must outlive every copied runner symbol and every Runner guard.
-    _library: Library,
-}
-
-impl ThreadApi {
-    fn load(main_path: &Path) -> Result<Self> {
-        let absolute = std::fs::canonicalize(main_path).map_err(|error| {
-            Error::coded(
-                ErrorKind::BackendUnavailable,
-                format!(
-                    "cannot resolve libjxl path for its sibling thread runner {}: {error}",
-                    main_path.display()
-                ),
-            )
-        })?;
-        let directory = absolute.parent().ok_or_else(|| {
-            Error::coded(
-                ErrorKind::BackendUnavailable,
-                "libjxl path has no parent directory for its runner",
-            )
-        })?;
-        #[cfg(windows)]
-        let names = ["jxl_threads.dll"];
-        #[cfg(target_os = "linux")]
-        let names = ["libjxl_threads.so.0.13", "libjxl_threads.so"];
-        #[cfg(target_os = "macos")]
-        let names = ["libjxl_threads.0.13.dylib", "libjxl_threads.dylib"];
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        let names = ["libjxl_threads.so"];
-        let mut failures = Vec::new();
-        for name in names {
-            let path = directory.join(name);
-            match super::open_library(&path) {
-                Ok(library) => {
-                    // SAFETY: signatures are from thread_parallel_runner.h;
-                    // this struct owns the runner DLL for all guard lifetimes.
-                    return unsafe {
-                        Ok(Self {
-                            create: symbol(&library, b"JxlThreadParallelRunnerCreate\0")?,
-                            destroy: symbol(&library, b"JxlThreadParallelRunnerDestroy\0")?,
-                            run: symbol(&library, b"JxlThreadParallelRunner\0")?,
-                            _library: library,
-                        })
-                    };
-                }
-                Err(error) => failures.push(error.to_string()),
-            }
-        }
-        Err(Error::coded(
-            ErrorKind::BackendUnavailable,
-            format!(
-                "libjxl sibling thread runner is unavailable; no serial fallback: {}",
-                failures.join("; ")
-            ),
-        ))
-    }
-}
-
-struct Runner<'a> {
-    pointer: NonNull<c_void>,
-    api: &'a ThreadApi,
-}
-
-impl<'a> Runner<'a> {
-    fn new(api: &'a ThreadApi, threads: usize) -> Result<Self> {
-        check_threads(threads)?;
-        // With zero workers libjxl's runner executes on the calling thread.
-        // Otherwise it runs exactly the requested number of workers and waits
-        // on the calling thread (which does not execute range tasks).
-        let workers = if threads == 1 { 0 } else { threads };
-        let pointer = NonNull::new(unsafe { (api.create)(ptr::null(), workers) })
-            .ok_or_else(|| budget_error("libjxl thread runner allocation failed"))?;
-        Ok(Self { pointer, api })
-    }
-}
-
-impl Drop for Runner<'_> {
-    fn drop(&mut self) {
-        // Native context was declared after this guard, and is already gone.
-        unsafe { (self.api.destroy)(self.pointer.as_ptr()) };
-    }
-}
-
 struct PreparedInput<'a> {
     bytes: Cow<'a, [u8]>,
     format: PixelFormat,
@@ -1271,16 +1174,6 @@ fn check_version(encoder: u32, decoder: u32) -> Result<()> {
                 super::format_version(decoder)
             ),
         ))
-    }
-}
-
-fn check_threads(threads: usize) -> Result<()> {
-    if !(1..=64).contains(&threads) {
-        Err(Error::Invalid(
-            "JPEG XL backend threads must be 1..64".into(),
-        ))
-    } else {
-        Ok(())
     }
 }
 

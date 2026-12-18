@@ -62,6 +62,18 @@ v3 的 `operation` 新增 `type=vips`，`encoder` 新增 `format=vips`。两者�
 
 输出扩展名由编码器决定，命名模板用 `{ext}` 引用。严格 JPEG 重构拒绝像素操作与非恒等元数据和色彩策略。普通 `jxl` 编码只接受 `metadata=strip`，输入可为 8-bit Gray、GrayAlpha、RGB、RGBA。JXL 编码准入按图中峰值像素数 × 104 B + 4 倍源文件大小 + 192 MiB 估算，`preserve_icc` 和 `convert_srgb` 另加 64 MiB（`tag_srgb` 在 JXL 中被拒绝）。实测 145 张 5120×2880 原图转无损 JXL，单张最高估算 1834 MiB。`--memory-mb 2048` 可逐张运行，默认 4096 MiB 可并发两张。
 
+### JXL 重构的两层并发（v45）
+
+`--workers` 是同时处理的文件数上限，实际还受共享内存准入限制；`--backend-threads` 是每个活动任务传给 libjxl 的内部线程数。v45 起，严格 `jpeg_to_jxl` 编码、压缩后的逐字节重构校验、`jxl_to_jpeg` 恢复，以及 DNG 有损 JPEG 条带的重构都透传后者。之前只有普通像素 JXL 使用内部线程池，严格路径实际上串行。
+
+线程范围仍是 1..64；1 表示由调用线程串行执行，2..64 表示对应数量的原生 worker（调用线程等待并行范围任务）。每次编码/解码独占 runner 与上下文，结束后先销毁上下文再释放 runner；没有跨任务共享上下文。主库旁的 `jxl_threads.dll` 缺失会明确失败，不静默退单线程。Unix 使用显式主库路径时也只查同目录 runner；裸 soname 主库沿用系统加载器搜索 runner 的策略。
+
+v47 起，桌面、CLI 与库级 `SchedulerConfig::default()` 默认每任务 **4 个内部线程**，不再按 `可用CPU数 / 文件worker数` 自动换算；文件并发默认仍为 2。例如 `--workers 6` 且不传 `--backend-threads` 时，调度配置为 6 个文件 worker、每任务 4 个内部线程（实际并发仍受共享内存和像素准入限制）。CLI 的 `--backend-threads` 与桌面启动的 `--backend-threads N` 均可显式覆盖为 1..64；libvips 的进程级线程数加载后固定，改变需重启。线程设置不能把 libjxl 的串行 JPEG 解析、重构数据处理和 JPEG 写出自动并行化，也不能保证 CPU 满载。内存估计仍为保守准入值，不是操作系统强制内存上限；实际工作集与提交内存应分别测量，不能据单张图削减预算。线程/文件数的实测点见[基准](BENCHMARKS.md)与[大图指南](LARGE-IMAGES.md)。
+
+### v46：恢复方向的独立内存估算
+
+严格编码仍按 `像素数×96 + JPEG源字节数×8 + 64MiB` 估算；`jxl_to_jpeg` 恢复改用 `像素数×32 + JXL源字节数×8 + 64MiB`。预检与执行使用同一阶段公式和同一源字节数；恢复的 8 倍源 JXL 字节项覆盖输入、完整重构 JPEG、回读校验等字节缓冲，不把已解码 JPEG 再额外乘一遍。101.9MP 原图的 41,745,098B 严格 JXL 恢复估算从 9711.4MiB 降到 3492.1MiB，因此提高像素上限后默认 4096MiB 即可恢复该图；同一 JPEG→JXL 编码仍估算 9767.5MiB，需要 12288MiB。7 张真实照片 63 次恢复的实测提交峰值均低于新估算（估算/最坏提交 1.76–2.29 倍），但估算只是保守调度准入值，不是硬内存上限；范围、阶段边界和有限预算下的并发结果见[基准](BENCHMARKS.md)。
+
 ## 4. 元数据与色彩策略
 
 | 策略 | 取值 | 当前后端行为 |
@@ -157,7 +169,7 @@ v42 对同一 full-range BT.601 JPEG 色彩桥的 RGB→NV12 与 NV12→RGB 启�
 | 字段 | 默认 | 约束 |
 | --- | --- | --- |
 | `file_workers` | 2 | 1..64 |
-| `backend_threads` | 桌面和 CLI 自动，库 API 默认 2 | 可用逻辑 CPU 数整除启动时的文件并发，限制在 1..12。显式 `--backend-threads` 可选 1..64，libvips 进程级固定，改变需重启 |
+| `backend_threads` | 4（桌面、CLI、库默认；不随 `file_workers` 变化） | 1..64。CLI `--backend-threads` 或桌面启动参数可显式覆盖；libvips 进程级固定，改变需重启 |
 | `memory_budget_mb` | 4096 | >0，≤1 TiB。所有并发任务共享估算预算，单项超限拒绝，合计超限排队。实际进程占用还包括缓存、界面和驱动等 |
 | `max_pixels` | 100,000,000 | 输入与每个中间结果的峰值 |
 | `max_input_bytes` | 536,870,912 | 单文件上限 |

@@ -134,7 +134,7 @@ fn registry_status_tracks_lazy_probe_without_loading_on_inspection() {
 
 #[test]
 fn adapter_default_concurrency_matches_batch_scheduler() {
-    assert_eq!(AdapterConfig::default().backend_threads, 2);
+    assert_eq!(AdapterConfig::default().backend_threads, 4);
     assert_eq!(
         AdapterConfig::default().backend_threads,
         SchedulerConfig::default().backend_threads

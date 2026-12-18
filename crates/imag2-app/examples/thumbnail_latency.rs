@@ -70,8 +70,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let output = args
         .next()
         .ok_or("usage: thumbnail_latency NEW_OUTPUT_DIR FILE...")?;
-    let mut limits = SchedulerConfig::default();
-    limits.backend_threads = SchedulerConfig::recommended_threads(limits.file_workers);
+    let limits = SchedulerConfig::default();
     let inputs = args
         .map(|p| request(p, limits.clone()))
         .collect::<Result<Vec<_>>>()?;

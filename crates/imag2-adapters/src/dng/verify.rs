@@ -205,7 +205,7 @@ pub(super) fn compare(
                     }
                     let equal = if reconstruct {
                         let recovered =
-                            codec.reconstruct_jpeg(&data, original.len() + 1, cancel)?;
+                            codec.reconstruct_jpeg(&data, original.len() + 1, threads, cancel)?;
                         if recovered != original {
                             return Err(invalid(format!(
                                 "JPEG reconstruction mismatch in segment {i}"

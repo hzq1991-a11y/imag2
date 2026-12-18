@@ -132,19 +132,20 @@ fn jpeg_decode_stage_comparison() {
         vec![path]
     };
     assert!(!sources.is_empty());
+    let threads = SchedulerConfig::default().backend_threads;
     let limits = SchedulerConfig {
-        backend_threads: 2,
+        backend_threads: threads,
         memory_budget_mb: 4096,
         ..Default::default()
     };
     let cancel = CancellationToken::default();
-    let vips = VipsBackend::load(None, 2).unwrap();
+    let vips = VipsBackend::load(None, threads).unwrap();
     let backend = |vendor| {
         JpegBackend::new(
             vendor,
             Some(vips.clone()),
             std::sync::Arc::new(crate::LazyJxlBackend::new(None)),
-            2,
+            threads,
         )
     };
     let nvidia = backend(JpegVendor::Nvidia);

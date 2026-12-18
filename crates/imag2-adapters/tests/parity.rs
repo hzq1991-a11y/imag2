@@ -295,7 +295,7 @@ fn raster_resize_budget_accounts_for_vertical_float_temporary() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_operation_matrix() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     println!("libvips={}", backend.version());
     let dir = tempfile::tempdir().unwrap();
     for stress in [false, true] {
@@ -379,7 +379,7 @@ fn native_operation_matrix() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_filter_parameter_matrix() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for mode in Mode::ALL {
         let source = dir.path().join(format!("sweep-{}.png", mode.name()));
@@ -432,7 +432,7 @@ fn native_filter_parameter_matrix() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_geometric_variants_and_comparable_resizes_are_exact() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for mode in Mode::ALL {
         let source = dir.path().join(format!("geometry-{}.png", mode.name()));
@@ -528,7 +528,7 @@ fn native_geometric_variants_and_comparable_resizes_are_exact() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_resampling_measures_kernel_differences_and_transparent_edges() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let dir = tempfile::tempdir().unwrap();
     for mode in Mode::ALL {
         let source = dir.path().join(format!("resize-{}.png", mode.name()));
@@ -611,7 +611,7 @@ fn native_resampling_measures_kernel_differences_and_transparent_edges() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_mixed_operation_sequence() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let geometry = vec![
         Operation::Crop {
@@ -665,7 +665,7 @@ fn native_mixed_operation_sequence() {
 #[test]
 #[ignore = "requires installed libvips >=8.15; set IMAG2_VIPS_DLL or VIPSHOME"]
 fn native_preflight_rejects_invalid_parameters_before_output_creation() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("valid.png");
     fixture(Mode::Rgba, true).save(&source).unwrap();

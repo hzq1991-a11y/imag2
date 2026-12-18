@@ -4,6 +4,7 @@
 //! struct layouts to libjxl 0.13.0 and checks the encoder/decoder ABI before use.
 mod pipeline;
 mod pixels;
+mod threads;
 use imag2_core::{
     BackendPreference, CancellationToken, ColorPolicy, EncoderConfig, Error, ErrorKind, ImageInfo,
     ImageJob, MetadataPolicy, ProcessingBackend, Result, SchedulerConfig, Verification,
@@ -54,6 +55,8 @@ type ProcessInput = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 struct Api {
     encoder_version: Version,
+    encoder_set_parallel_runner: threads::SetParallelRunner,
+    decoder_set_parallel_runner: threads::SetParallelRunner,
     encoder_create: Create,
     encoder_destroy: Destroy,
     encoder_get_error: EncoderGetError,
@@ -83,6 +86,8 @@ impl Api {
         unsafe {
             Ok(Self {
                 encoder_version: symbol(library, b"JxlEncoderVersion\0")?,
+                encoder_set_parallel_runner: symbol(library, b"JxlEncoderSetParallelRunner\0")?,
+                decoder_set_parallel_runner: symbol(library, b"JxlDecoderSetParallelRunner\0")?,
                 encoder_create: symbol(library, b"JxlEncoderCreate\0")?,
                 encoder_destroy: symbol(library, b"JxlEncoderDestroy\0")?,
                 encoder_get_error: symbol(library, b"JxlEncoderGetError\0")?,
@@ -165,6 +170,7 @@ pub struct JxlBackend {
     library_path: PathBuf,
     version: String,
     pixels: OnceLock<std::result::Result<pixels::PixelApi, (ErrorKind, String)>>,
+    threads: OnceLock<std::result::Result<threads::ThreadApi, (ErrorKind, String)>>,
     pixel_backend: Option<crate::VipsBackend>,
     preview_frame: std::sync::Mutex<Option<pipeline::PreviewFrame>>,
     // This must outlive all copied function pointers and all native contexts.
@@ -270,6 +276,7 @@ impl JxlBackend {
             library_path: path.to_owned(),
             version,
             pixels: OnceLock::new(),
+            threads: OnceLock::new(),
             pixel_backend: None,
             preview_frame: Default::default(),
             _library: library,
@@ -303,21 +310,40 @@ impl JxlBackend {
             .map_err(|(kind, message)| Error::coded(*kind, message.clone()))
     }
 
+    fn thread_api(&self) -> Result<&threads::ThreadApi> {
+        self.threads
+            .get_or_init(|| {
+                threads::ThreadApi::load(&self.library_path)
+                    .map_err(|error| (error.kind(), error.to_string()))
+            })
+            .as_ref()
+            .map_err(|(kind, message)| Error::coded(*kind, message.clone()))
+    }
+
     pub(crate) fn encode_jpeg(
         &self,
         jpeg: &[u8],
         effort: u8,
         limit: usize,
+        threads: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
         cancel.check()?;
         require_signature(jpeg, InputKind::Jpeg)?;
+        let api = self.thread_api()?;
+        // Runner must outlive the encoder, including every error return.
+        let runner = threads::Runner::new(api, threads)?;
         let encoder = Encoder::new(&self.api)?;
         let enc = encoder.pointer.as_ptr();
         // SAFETY: all calls use this live encoder, null default settings, and
         // live byte buffers. AddJPEGFrame copies its input and infers basic
         // information/color encoding directly from the original JPEG.
         unsafe {
+            self.api.encoder_status(
+                enc,
+                (self.api.encoder_set_parallel_runner)(enc, Some(api.run), runner.pointer.as_ptr()),
+                "SetParallelRunner",
+            )?;
             self.api.encoder_status(
                 enc,
                 (self.api.encoder_use_container)(enc, 1),
@@ -396,6 +422,7 @@ impl JxlBackend {
         &self,
         jxl: &[u8],
         limit: usize,
+        threads: usize,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
         cancel.check()?;
@@ -403,10 +430,16 @@ impl JxlBackend {
         // Declared BEFORE decoder: on every early return the decoder is
         // destroyed before its borrowed output allocation is freed.
         let mut output = Vec::new();
+        let api = self.thread_api()?;
+        let runner = threads::Runner::new(api, threads)?;
         let decoder = Decoder::new(&self.api)?;
         let dec = decoder.pointer.as_ptr();
         // SAFETY: the entire input remains borrowed until decoder destruction.
         unsafe {
+            decoder_status(
+                (self.api.decoder_set_parallel_runner)(dec, Some(api.run), runner.pointer.as_ptr()),
+                "SetParallelRunner",
+            )?;
             decoder_status(
                 (self.api.decoder_subscribe_events)(dec, DEC_JPEG_RECONSTRUCTION | DEC_FULL_IMAGE),
                 "SubscribeEvents",
@@ -525,7 +558,12 @@ impl ProcessingBackend for JxlBackend {
         }
         validate_job(job)?;
         let input_bytes = std::fs::metadata(&job.source).map_err(source_error)?.len();
-        estimate_bytes(info, input_bytes)
+        let workspace = if matches!(job.export.encoder, EncoderConfig::JpegToJxl { .. }) {
+            StrictWorkspace::Encode
+        } else {
+            StrictWorkspace::Restore
+        };
+        workspace.estimate(info, input_bytes)
     }
 
     fn execute(
@@ -547,8 +585,9 @@ impl ProcessingBackend for JxlBackend {
         let (info, method) = match job.export.encoder {
             EncoderConfig::JpegToJxl { effort } => {
                 let info = jpeg_info(&input, limits, "jpeg")?;
-                check_memory(&info, input.len() as u64, limits)?;
-                let encoded = self.encode_jpeg(&input, effort, cap, cancel)?;
+                StrictWorkspace::Encode.check(&info, input.len() as u64, limits)?;
+                let encoded =
+                    self.encode_jpeg(&input, effort, cap, limits.backend_threads, cancel)?;
                 write_output(temporary_output, &encoded, cancel)?;
                 drop(encoded);
                 // Read the actual temporary file and independently reconstruct
@@ -561,7 +600,7 @@ impl ProcessingBackend for JxlBackend {
                     .ok_or_else(|| Error::coded(ErrorKind::BudgetExceeded, "JPEG length overflow"))?
                     .min(cap);
                 let reconstructed = self
-                    .reconstruct_jpeg(&written, comparison_cap, cancel)
+                    .reconstruct_jpeg(&written, comparison_cap, limits.backend_threads, cancel)
                     .map_err(verification_error)?;
                 cancel.check()?;
                 if reconstructed != input {
@@ -578,13 +617,13 @@ impl ProcessingBackend for JxlBackend {
             EncoderConfig::JxlToJpeg => {
                 // This single result is both the source of the output bytes and
                 // the comparison reference. Never decode RGB and re-encode JPEG.
-                let reconstructed = self.reconstruct_jpeg(&input, cap, cancel)?;
+                let reconstructed =
+                    self.reconstruct_jpeg(&input, cap, limits.backend_threads, cancel)?;
                 let info = jpeg_info(&reconstructed, limits, "jpeg")?;
-                check_memory(
-                    &info,
-                    (input.len() as u64).saturating_add(reconstructed.len() as u64),
-                    limits,
-                )?;
+                // Planning and execution use the same source byte count. Its
+                // multiplier is sized to cover the reconstructed output and
+                // verification read-back buffers too.
+                StrictWorkspace::Restore.check(&info, input.len() as u64, limits)?;
                 write_output(temporary_output, &reconstructed, cancel)?;
                 verify_written_bytes(temporary_output, &reconstructed, cancel)?;
                 (
@@ -864,31 +903,48 @@ fn output_limit(limits: &SchedulerConfig) -> Result<usize> {
     })
 }
 
-fn estimate_bytes(info: &ImageInfo, input_bytes: u64) -> Result<u64> {
-    // Reserve coefficient/entropy workspaces, multiple byte buffers and fixed
-    // overhead. Reconstruction never claims the small memory cost of streaming
-    // a JPEG header or sharing an already-decoded RGB raster.
-    u64::from(info.width)
-        .checked_mul(u64::from(info.height))
-        .and_then(|pixels| pixels.checked_mul(96))
-        .and_then(|pixels| {
-            input_bytes
-                .checked_mul(8)
-                .and_then(|bytes| pixels.checked_add(bytes))
-        })
-        .and_then(|bytes| bytes.checked_add(64 * MIB))
-        .ok_or_else(|| Error::coded(ErrorKind::BudgetExceeded, "libjxl memory estimate overflow"))
+#[derive(Clone, Copy, Debug)]
+enum StrictWorkspace {
+    Encode,
+    Restore,
 }
-fn check_memory(info: &ImageInfo, input_bytes: u64, limits: &SchedulerConfig) -> Result<()> {
-    let estimate = estimate_bytes(info, input_bytes)?;
-    let budget = limits.memory_budget_mb.saturating_mul(MIB);
-    if estimate > budget {
-        return Err(Error::coded(
-            ErrorKind::BudgetExceeded,
-            format!("libjxl conservative memory estimate {estimate} exceeds budget {budget}"),
-        ));
+
+impl StrictWorkspace {
+    fn estimate(self, info: &ImageInfo, input_bytes: u64) -> Result<u64> {
+        // Encoding keeps its coefficient/entropy workspace and full-size
+        // verification buffers. Restoring only reconstructs JPEG bytes, so it
+        // needs a smaller coefficient workspace; real-photo peak commit stays
+        // below 32 B/px. The 8x byte allowance covers bounded input, output and
+        // read-back buffers. Both stages keep the same fixed process overhead.
+        let (pixel_bytes, multiplier, fixed_bytes) = match self {
+            Self::Encode => (96, 8, 64 * MIB),
+            Self::Restore => (32, 8, 64 * MIB),
+        };
+        u64::from(info.width)
+            .checked_mul(u64::from(info.height))
+            .and_then(|pixels| pixels.checked_mul(pixel_bytes))
+            .and_then(|pixels| {
+                input_bytes
+                    .checked_mul(multiplier)
+                    .and_then(|bytes| pixels.checked_add(bytes))
+            })
+            .and_then(|bytes| bytes.checked_add(fixed_bytes))
+            .ok_or_else(|| {
+                Error::coded(ErrorKind::BudgetExceeded, "libjxl memory estimate overflow")
+            })
     }
-    Ok(())
+
+    fn check(self, info: &ImageInfo, input_bytes: u64, limits: &SchedulerConfig) -> Result<()> {
+        let estimate = self.estimate(info, input_bytes)?;
+        let budget = limits.memory_budget_mb.saturating_mul(MIB);
+        if estimate > budget {
+            return Err(Error::coded(
+                ErrorKind::BudgetExceeded,
+                format!("libjxl conservative memory estimate {estimate} exceeds budget {budget}"),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn read_bounded(path: &Path, limit: u64, cancel: &CancellationToken) -> Result<Vec<u8>> {
@@ -1114,6 +1170,67 @@ mod tests {
     }
 
     #[test]
+    fn strict_memory_estimates_separate_encode_and_restore() {
+        let info = ImageInfo {
+            width: 8742,
+            height: 11656,
+            channels: 3,
+            bits_per_channel: 8,
+            frames: 1,
+            format: "jxl".into(),
+            has_alpha: false,
+        };
+        let pixels = u64::from(info.width) * u64::from(info.height);
+        let jpeg_bytes = 49_095_241;
+        let jxl_bytes = 41_745_098;
+        let encode = StrictWorkspace::Encode.estimate(&info, jpeg_bytes).unwrap();
+        let restore = StrictWorkspace::Restore.estimate(&info, jxl_bytes).unwrap();
+        assert_eq!(encode, pixels * 96 + jpeg_bytes * 8 + 64 * MIB);
+        assert_eq!(restore, pixels * 32 + jxl_bytes * 8 + 64 * MIB);
+        assert_eq!(encode, 10_241_958_984);
+        assert_eq!(restore, 3_661_765_712);
+        let mut limits = SchedulerConfig::default();
+        StrictWorkspace::Restore
+            .check(&info, jxl_bytes, &limits)
+            .unwrap();
+        assert!(matches!(
+            StrictWorkspace::Encode.check(&info, jpeg_bytes, &limits),
+            Err(error) if error.kind() == ErrorKind::BudgetExceeded
+        ));
+        limits.memory_budget_mb = restore.div_ceil(MIB);
+        StrictWorkspace::Restore
+            .check(&info, jxl_bytes, &limits)
+            .unwrap();
+        limits.memory_budget_mb -= 1;
+        assert!(matches!(
+            StrictWorkspace::Restore.check(&info, jxl_bytes, &limits),
+            Err(error) if error.kind() == ErrorKind::BudgetExceeded
+        ));
+    }
+
+    #[test]
+    fn strict_memory_estimates_reject_overflow() {
+        let huge = ImageInfo {
+            width: u32::MAX,
+            height: u32::MAX,
+            channels: 3,
+            bits_per_channel: 8,
+            frames: 1,
+            format: "jxl".into(),
+            has_alpha: false,
+        };
+        for workspace in [StrictWorkspace::Encode, StrictWorkspace::Restore] {
+            assert!(
+                matches!(
+                    workspace.estimate(&huge, u64::MAX),
+                    Err(error) if error.kind() == ErrorKind::BudgetExceeded
+                ),
+                "{workspace:?}"
+            );
+        }
+    }
+
+    #[test]
     fn reject_semantic_changes_for_both_directions() {
         for encoder in [
             EncoderConfig::JpegToJxl { effort: 7 },
@@ -1301,11 +1418,16 @@ mod tests {
             encoded.len() > INITIAL_BUFFER,
             "exercise encoder buffer growth"
         );
-        assert!(backend.reconstruct_jpeg(&encoded, 32, &cancel).is_err());
-        assert!(backend.encode_jpeg(&original, 3, 32, &cancel).is_err());
+        assert!(backend.reconstruct_jpeg(&encoded, 32, 2, &cancel).is_err());
+        assert!(backend.encode_jpeg(&original, 3, 32, 2, &cancel).is_err());
         assert!(
             backend
-                .reconstruct_jpeg(&encoded[..encoded.len() / 2], original.len() + 1, &cancel)
+                .reconstruct_jpeg(
+                    &encoded[..encoded.len() / 2],
+                    original.len() + 1,
+                    2,
+                    &cancel
+                )
                 .is_err()
         );
         let cancelled = CancellationToken::default();
@@ -1313,6 +1435,114 @@ mod tests {
         assert!(matches!(
             backend.execute(&reverse, &restored, &limits, &cancelled),
             Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires libjxl v0.13.0+ and its sibling thread runner"]
+    fn native_threaded_reconstruction_is_exact_and_contexts_are_independent() {
+        let backend = JxlBackend::load(None).unwrap();
+        let image = image::RgbImage::from_fn(1024, 768, |x, y| {
+            image::Rgb([
+                (x ^ y) as u8,
+                x.wrapping_mul(17) as u8,
+                y.wrapping_mul(31) as u8,
+            ])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92)
+            .encode_image(&image)
+            .unwrap();
+        let cancel = CancellationToken::default();
+        let limit = 16 * 1024 * 1024;
+        std::thread::scope(|scope| {
+            for threads in [1, 2, 4, 12] {
+                let backend = &backend;
+                let jpeg = &jpeg;
+                let cancel = &cancel;
+                scope.spawn(move || {
+                    let encoded = backend
+                        .encode_jpeg(jpeg, 3, limit, threads, cancel)
+                        .unwrap();
+                    let restored = backend
+                        .reconstruct_jpeg(&encoded, jpeg.len() + 1, threads, cancel)
+                        .unwrap();
+                    assert_eq!(&restored, jpeg);
+                    assert!(
+                        backend
+                            .reconstruct_jpeg(&encoded, 32, threads, cancel)
+                            .is_err()
+                    );
+                    // A failed local context must not poison another call/runner.
+                    assert_eq!(
+                        backend
+                            .reconstruct_jpeg(&encoded, jpeg.len() + 1, threads, cancel)
+                            .unwrap(),
+                        *jpeg
+                    );
+                });
+            }
+        });
+        for threads in [0, 65, usize::MAX] {
+            assert!(
+                backend
+                    .encode_jpeg(&jpeg, 3, limit, threads, &cancel)
+                    .is_err()
+            );
+        }
+        // Strict opaque-object reconstruction must not initialize the pixel ABI.
+        assert!(backend.pixels.get().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires libjxl v0.13.0+ and its sibling thread runner"]
+    fn native_restore_admission_uses_restore_workspace() {
+        let backend = JxlBackend::load(None).unwrap();
+        let cancel = CancellationToken::default();
+        let image = image::RgbImage::from_fn(1024, 768, |x, y| {
+            image::Rgb([
+                (x ^ y) as u8,
+                x.wrapping_mul(17) as u8,
+                y.wrapping_mul(31) as u8,
+            ])
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92)
+            .encode_image(&image)
+            .unwrap();
+        let encoded = backend
+            .encode_jpeg(&jpeg, 3, 32 * 1024 * 1024, 2, &cancel)
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.jxl");
+        let output = directory.path().join("restored.jpg");
+        std::fs::write(&source, encoded).unwrap();
+        let mut reverse = job(EncoderConfig::JxlToJpeg);
+        reverse.source = source.clone();
+        let info = backend.probe(&source, &SchedulerConfig::default()).unwrap();
+        let restore = backend.estimate_memory(&reverse, &info).unwrap();
+        let restore_budget_mb = restore.div_ceil(MIB);
+        let limits = SchedulerConfig {
+            memory_budget_mb: restore_budget_mb,
+            ..SchedulerConfig::default()
+        };
+        assert!(backend.estimate_memory(&reverse, &info).unwrap() <= limits.memory_budget_mb * MIB);
+        backend
+            .execute(&reverse, &output, &limits, &cancel)
+            .unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), jpeg);
+        let smaller_limits = SchedulerConfig {
+            memory_budget_mb: restore_budget_mb - 1,
+            ..SchedulerConfig::default()
+        };
+        assert!(matches!(
+            backend.execute(
+                &reverse,
+                &directory.path().join("failed.jpg"),
+                &smaller_limits,
+                &cancel
+            ),
+            Err(error) if error.kind() == ErrorKind::BudgetExceeded
         ));
     }
 

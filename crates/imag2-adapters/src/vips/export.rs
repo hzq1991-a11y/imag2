@@ -552,7 +552,7 @@ mod tests {
     #[test]
     #[ignore = "requires the bundled libvips 8.19 runtime"]
     fn native_file_savers_round_trip() {
-        let backend = VipsBackend::load(None, 2).unwrap();
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.png");
         let cancel = CancellationToken::default();

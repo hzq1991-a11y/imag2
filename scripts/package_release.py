@@ -87,6 +87,7 @@ START = '''imag2 {version} · Windows x64 便携版
 26. v42 为 NVIDIA JPEG 与 Intel 共用的 RGB8↔NV12 色彩桥增加运行时 AVX2 分派与标量回退，整数系数、舍入与钳位保持逐字节一致。纯转换 5K 单线程分别约 1.63×/2.71×，完整任务只有有限收益，默认 Auto 不变。
 27. v43 对 google/wuffs 的 PNG 解码候选实测后不合入：Wuffs 没有 PNG 编码器，候选在所有实际 PNG 输入对照中均比现有 libvips 路径慢；仅保留负结果归档，生产不依赖 Wuffs。PNG 继续使用随包 libvips，发布包未包含私有 out/ 实验数据。
 28. v44 改进大图像素预算与硬编尺寸报错，并修正 Intel 超大单帧 AV1 的 level 声明，使独立软件完整解码通过。约 1 亿像素的照片可能超过默认像素/内存预算：8742×11656 原图的 JXL 严格重构实测可用 --max-pixels 120000000 --memory-mb 12288。AVIF/HEIC 原尺寸超过8192时仍需显式缩放，加载 examples/nvidia-avif-8k.json 或 examples/intel-avif-8k.json；其他比例须检查最终两边都是偶数。详情与完整命令见 docs/LARGE-IMAGES.md，默认资源预算未改。
+29. v45 为严格 JPEG→JXL、完整重构校验和 JXL→JPEG 恢复接入 libjxl 内部线程；v46 将 JXL→JPEG 恢复内存估算独立为 像素数×32+JXL源字节数×8+64MiB（编码仍按 像素数×96+JPEG源字节数×8+64MiB）。v47 起每任务默认 4 个内部线程，不随 --workers 变化；文件并发默认仍为 2，可显式使用 --workers 6。桌面用启动参数 --backend-threads N、CLI 用 --backend-threads 覆盖为 1..64；libvips 进程线程加载后固定，改变需重启。内存估算为保守准入值而非硬限制，线程数不能消除库内串行阶段或保证跑满 CPU。详情见 docs/LARGE-IMAGES.md。
 
 普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
 本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。

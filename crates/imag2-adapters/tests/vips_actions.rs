@@ -175,7 +175,7 @@ fn run(backend: &VipsBackend, dir: &Path, name: &str) -> Result<(), String> {
 #[test]
 #[ignore = "requires the bundled libvips 8.19 runtime"]
 fn all_catalog_actions_execute() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     image::RgbImage::from_fn(128, 128, |x, y| {

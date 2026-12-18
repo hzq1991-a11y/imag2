@@ -2368,7 +2368,7 @@ mod tests {
     #[test]
     #[ignore = "requires the official libvips All bundle"]
     fn all_bundle_renders_pdf_and_transforms_pixels() -> Result<()> {
-        let backend = VipsBackend::load(None, 2)?;
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads)?;
         let api = &backend.api;
         for name in ["pdfload", "jxlload", "openslideload", "magickload", "fwfft"] {
             api.require_operation(name)?;
@@ -2449,7 +2449,8 @@ mod tests {
     #[ignore = "requires installed libvips >=8.19; set IMAG2_VIPS_DLL or VIPSHOME"]
     fn native_round_trip_and_alpha() {
         use image::{GenericImageView, ImageReader, Rgba, RgbaImage};
-        let backend = VipsBackend::load(None, 2).expect("load installed libvips");
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads)
+            .expect("load installed libvips");
         let limits = SchedulerConfig::default();
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source.png");

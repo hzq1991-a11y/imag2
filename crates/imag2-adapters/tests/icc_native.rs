@@ -121,7 +121,7 @@ fn run(backend: &VipsBackend, job: &ImageJob, path: &Path) -> Verification {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_icc_profiles_survive_every_container_pair() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     for (p, embedded) in [SRGB_PROFILE, P3].into_iter().enumerate() {
         let seed = directory.path().join(format!("seed-{p}.png"));
@@ -155,7 +155,7 @@ fn native_icc_profiles_survive_every_container_pair() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_p3_to_srgb_matches_analytic_colorimetry_and_preserves_alpha() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     assert!(backend.icc_status().available);
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("p3.png");
@@ -216,7 +216,7 @@ fn native_p3_to_srgb_matches_analytic_colorimetry_and_preserves_alpha() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_untagged_preservation_conversion_and_strip_are_explicit() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("untagged.png");
     source(&input, None);
@@ -265,7 +265,7 @@ fn native_untagged_preservation_conversion_and_strip_are_explicit() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_color_conversion_precedes_operations_and_grayscale_keeps_valid_rgb_profile() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("p3.png");
     source(&input, Some(P3));
@@ -310,7 +310,7 @@ fn native_color_conversion_precedes_operations_and_grayscale_keeps_valid_rgb_pro
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_invalid_embedded_profile_is_rejected_before_output() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("broken.png");
     let mut broken = P3.to_vec();
@@ -360,7 +360,7 @@ fn native_invalid_embedded_profile_is_rejected_before_output() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_gray_profile_channels_and_rgb_conversion_are_validated() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("gray.png");
     let gray_profile = include_bytes!("fixtures/icc/sGrey.icc");
@@ -422,7 +422,7 @@ fn native_gray_profile_channels_and_rgb_conversion_are_validated() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_tag_srgb_marks_only_untagged_rgb_and_keeps_pixels() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("untagged.png");
     source(&input, None);
@@ -505,7 +505,7 @@ fn native_tag_srgb_marks_only_untagged_rgb_and_keeps_pixels() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with LCMS >=2.20"]
 fn native_tag_srgb_keeps_sixteen_bit_tiff_samples_and_embeds_profile() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("untagged16.tiff");
     let (width, height) = (13, 9);

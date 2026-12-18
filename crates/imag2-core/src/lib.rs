@@ -454,7 +454,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             file_workers: 2,
-            backend_threads: 2,
+            backend_threads: 4,
             memory_budget_mb: 4096,
             max_pixels: 100_000_000,
             max_input_bytes: 512 * 1024 * 1024,
@@ -463,12 +463,6 @@ impl Default for SchedulerConfig {
     }
 }
 impl SchedulerConfig {
-    /// Frontend startup policy, evaluated before loading libvips.
-    pub fn recommended_threads(workers: usize) -> usize {
-        let available = std::thread::available_parallelism().map_or(2, usize::from);
-        (available / workers.max(1)).clamp(1, 12)
-    }
-
     pub fn memory_shortfall(&self, estimate: u64) -> String {
         format!(
             "单项预计需要 {} MiB，当前调度预算 {} MiB。请在设置中调高内存预算（CLI --memory-mb）。",

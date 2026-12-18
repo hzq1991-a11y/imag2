@@ -358,7 +358,7 @@ fn raster_remove_gps_without_gps_is_valid_for_all_four_containers() {
 #[test]
 #[ignore = "requires pinned libvips >=8.19 with JPEG/PNG/WebP/TIFF codecs"]
 fn native_remove_gps_bytes_pixels_icc_and_rejections() {
-    let backend = VipsBackend::load(None, 2).unwrap();
+    let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
     exif_matrix(&backend);
     tiff_round_trip(&backend);
     tiff_rejections(&backend);

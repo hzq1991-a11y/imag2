@@ -1,5 +1,120 @@
 # 预览基准与性能验收
 
+## v46 · 严格 JXL 恢复的独立内存准入（2026-12-18）
+
+### 问题与测量口径
+
+v45 已让严格路径使用 libjxl 内部线程，但 `JxlBackend` 对 `jpeg_to_jxl` 和 `jxl_to_jpeg` 仍共用同一估算：`像素数×96 + 源文件字节数×8 + 64MiB`。恢复只重建 JPEG 系数与字节，不需要编码器那套完整熵编码工作区；共用峰值使大图恢复在有限内存下被过度拒绝或只能单项运行。v46 只拆分恢复方向的估算，编码公式不变；不改变默认线程、默认预算、effort、质量、schema、依赖或逐字节验证。
+
+[峰值脚本](../scripts/jxl_restore_memory.py)先用原 v45 CLI 给每张真实 JPEG 生成严格 JXL，再在 1/8/12 个内部线程上各测 3 轮，轮间交替正逆线程顺序。每个恢复进程均运行完整生产执行与有界读写验证；输出哈希与原 JPEG 完全相等。记录的是整个 CLI 进程的墙钟、CPU 秒、Windows `PeakWorkingSetSize`/`PeakPagefileUsage` 和独立的工作集/提交峰值。工作集、提交和调度预约不是同一个量，估算也不是系统强制内存上限。测量期间串行运行，未并行跑 Cargo；原始报告为[七张照片恢复峰值](../out/v46-restore-memory/results.json)，摘要脚本为[恢复内存摘要](../scripts/jxl_restore_memory_summary.py)。计时绑定 CLI SHA-256 `22b6b999255c8dd26dff93252fa341d606f2f5c9143140b0a3a20c5af26a7e23`。
+
+语料为 7 张不同的真实照片：1 张 8742×11656、101.9MP 的 RGB progressive 4:4:4，3 张 5120×2880、14.7MP 的 RGB baseline 4:2:0，3 张 2048×1152、2.36MP 的 RGB baseline 4:2:0。每张的 1/8/12 线程各 3 轮，共 **63 次恢复全部成功且逐字节等于原 JPEG**；源图、7 个生成 JXL 与 CLI 前后哈希均未变。[v45 原大图](../out/v45-threads-final/results.json)中恢复的其他线程数据也复现了同一约 2GiB 提交量级。
+
+### 恢复峰值与估算
+
+下表内存单位为 MiB；提交/工作集列是该照片 9 次（3 线程配置×3 轮）中的范围。旧估算按恢复实际使用的 JXL 源字节计，新估算为 `像素数×32 + JXL 源字节数×8 + 64MiB`；“估算/最坏提交”取新估算除以该照片观测到的最大提交。
+
+| 照片 | 尺寸 | 严格 JXL B | 提交峰值范围 | 工作集峰值范围 | 旧恢复估算 | 新恢复估算 | 估算/最坏提交 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| photo-0 progressive 4:4:4 | 8742×11656 | 41,745,098 | 1964.4–1980.4 | 760.0–762.5 | 9711.4 | 3492.1 | 1.76× |
+| photo-1 baseline 4:2:0 | 5120×2880 | 3,521,696 | 259.3–268.6 | 80.3–82.9 | 1440.9 | 540.9 | 2.01× |
+| photo-2 baseline 4:2:0 | 5120×2880 | 2,932,731 | 254.6–263.1 | 75.0–77.2 | 1436.4 | 536.4 | 2.04× |
+| photo-3 baseline 4:2:0 | 5120×2880 | 1,404,911 | 248.8–258.3 | 69.7–72.6 | 1424.7 | 524.7 | 2.03× |
+| photo-4 baseline 4:2:0 | 2048×1152 | 766,972 | 54.9–62.2 | 28.8–31.0 | 285.9 | 141.9 | 2.28× |
+| photo-5 baseline 4:2:0 | 2048×1152 | 541,018 | 54.8–62.1 | 28.3–30.8 | 284.1 | 140.1 | 2.26× |
+| photo-6 baseline 4:2:0 | 2048×1152 | 240,070 | 54.2–60.3 | 27.5–29.8 | 281.8 | 137.8 | 2.29× |
+
+在 101.9MP 照片上，1/8/12 线程的恢复墙钟中位数分别为 **5.372/4.138/4.143s**，提交峰值中位数 1964.5/1973.2/1977.3 MiB；更多内部线程把峰值提交增加不超过约 18MiB，但墙钟继续下降很少，说明恢复端仍有串行重构成本。新估算把本图恢复预约从 **9711.4** 降至 **3492.1MiB**，相当于旧值的约 36%，但仍是实测最坏提交的 1.76 倍；对全部 7 张照片，估算介于最坏提交的 1.76–2.29 倍。编码方向继续使用 `像素数×96 + 8×JPEG 源字节 + 64MiB`（本图 9767.5MiB），没有因恢复结果降低。
+
+### 有限预算准入与两项重叠
+
+[准入/并发脚本](../scripts/jxl_restore_admission.py)、[摘要脚本](../scripts/jxl_restore_admission_summary.py)和[最终验收报告](../out/v46-restore-admission-final/results.json)对比冻结 v45 CLI（`out/v46-base/imag2-v45.exe`，SHA-256 `22b6b999255c8dd26dff93252fa341d606f2f5c9143140b0a3a20c5af26a7e23`）与最终重建 CLI（SHA-256 `56e00c7fc8a855edc8c42ed4ff0cf25a44bb1db9b69ba62a6c52a3b13cfafae8`）。使用同一份 101.9MP 原图及其严格 JXL；`--max-pixels 120000000`，单文件配置 1 worker×12 线程，批次配置 2 worker×12 线程。所有成功输出与原 JPEG 哈希相等，源、输入副本和两个 EXE 前后未变。
+
+| 场景 | 结果 | 墙钟 s | 平均 CPU 核 | 工作集 MiB | 提交 MiB | 调度预约 MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 旧 v45，恢复，4096MiB | `budget_exceeded`（9712MiB） | 0.113 | 0.97 | 82.2 | 108.1 | 0 |
+| v46，恢复，4096MiB 显式 | 成功 | 4.102 | 1.37 | 762.2 | 1977.9 | 3492.1 |
+| v46，恢复，不传 `--memory-mb`（默认4096） | 成功 | 4.116 | 1.37 | 762.6 | 1980.1 | 3492.1 |
+| v46，JPEG→JXL 编码，4096MiB | `budget_exceeded`（9768MiB） | 0.075 | 0.84 | 18.5 | 11.0 | 0 |
+| v46，JPEG→JXL 编码，12288MiB | 成功，JXL 哈希不变 | 5.831 | 1.85 | 3281.8 | 6466.3 | 9767.5 |
+
+两项批次各运行 3 轮，旧/新顺序交替；每轮由**一个 CLI 进程**处理两份字节相同的 101.9MP JXL。全部成功且恢复哈希正确。逐任务 `execute_us` 之和除以批次报告 `elapsed_ms` 约 0.98（旧）和 1.96（新），结合工作集翻倍、调度预约由一项变两项，证明旧版受准入限制串行、新版真正重叠两项。下表是 3 轮中位数，工作集/提交取该组最大轮值：
+
+| 批次 | 墙钟中位数 s | 平均 CPU 核 | 工作集峰值 MiB | 提交峰值 MiB | 调度预约 MiB | 重叠比（执行和/墙钟） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 旧 v45，2 worker×12线程，12288MiB | 8.126 | 1.37 | 762.7 | 1979.9 | 9711.4（只准入一项） | 约0.98 |
+| v46，2 worker×12线程，12288MiB | 4.323 | 2.71 | 1506.8 | 3928.1 | 6984.3（两项同时准入） | 约1.96 |
+
+即同一有限预算下，两个大图恢复任务的完整批次墙钟由 **8.126 降至 4.323s（约1.88×）**，平均 CPU 利用由 1.37 核升至 2.71 核；调度预约总量 6984.3MiB 仍低于 12288MiB，单任务提交实测仍接近 2GiB。这个结果说明「提高内线程」只解决单任务并行度，「恢复方向准确估算」才让有限预算容纳第二个任务；不声称 CPU 已满载，也不将单图预约视为硬上限。
+
+复跑（输出目录须新建；`--jxl` 指向本次生成的 101.9MP JXL）：
+
+```powershell
+python -B scripts/jxl_restore_memory.py --out out/new-jxl-restore-memory 'Machi 馬吉 - The Herta Swimsuit (1).jpg' 'out/v35-jpeg-photos-prepared-v2/5120x2880/jpeg-inputs/00-03378-a.jpg' 'out/v35-jpeg-photos-prepared-v2/5120x2880/jpeg-inputs/01-03502-a.jpg' 'out/v35-jpeg-photos-prepared-v2/5120x2880/jpeg-inputs/02-03585-a.jpg' 'out/v35-jpeg-photos-prepared-v2/2048x1152/jpeg-inputs/00-03378-a.jpg' 'out/v35-jpeg-photos-prepared-v2/2048x1152/jpeg-inputs/01-03502-a.jpg' 'out/v35-jpeg-photos-prepared-v2/2048x1152/jpeg-inputs/02-03585-a.jpg'
+python -B scripts/jxl_restore_memory_summary.py out/new-jxl-restore-memory/results.json
+python -B scripts/jxl_restore_admission.py --old-exe out/v46-base/imag2-v45.exe --new-exe target/release/imag2.exe --jxl 'out/v46-restore-memory/photo-0-encode/exports/Machi 馬吉 - The Herta Swimsuit (1).jxl' --source-jpeg 'Machi 馬吉 - The Herta Swimsuit (1).jpg' --out out/new-jxl-restore-admission --rounds 3
+python -B scripts/jxl_restore_admission_summary.py out/new-jxl-restore-admission/results.json
+```
+
+范围仅限本机 Windows x64、libjxl 0.13.0、这 7 张 RGB JPEG（1 张 progressive 4:4:4，6 张 baseline 4:2:0）、effort=7 生成的严格 JXL 和 1/8/12 内部线程；没有外推至灰度/CMYK/未测 JPEG 类型、其他 libjxl 版本或 Unix。恢复估算仍是保守调度准入值，不是实际内存额度的数学保证。本轮没有做 JPEG 解析、系数编码、JPEG 重构写出的逐阶段计时，也没有改流式内存或上游算法。
+
+## v45 · 严格 JPEG↔JXL 内部线程与有限内存批处理（2026-12-18）
+
+### 问题与测量口径
+
+v44 的普通像素 JXL 已设置 parallel runner，但严格 `jpeg_to_jxl`、写出后重构校验、`jxl_to_jpeg` 和 DNG 有损 JPEG 条带复用的严格函数均未设置，`backend_threads` 对这些函数无效。v45 提取共享 runner，透传同一线程参数；每次调用独占上下文/runner，保持完整逐字节校验，不改 effort、元数据、颜色、内存估计或调度器。
+
+[可复跑脚本](../scripts/jxl_threads_benchmark.py)与[摘要脚本](../scripts/jxl_threads_summary.py)记录生产 CLI 全流程墙钟、报告中的执行耗时、Windows `GetProcessTimes` CPU 时间及 `GetProcessMemoryInfo` 工作集/提交峰值。CPU 核数是进程 CPU 秒数除以完整墙钟，不是瞬时 CPU 峰值；工作集、提交和准入预约是三个不同量。编码耗时含写出后的完整重构比对，恢复耗时含实际输出校验；不是纯压缩函数计时。交替正序/逆序测试线程配置，每组取 3 轮中位数。所有进程串行启动，测量期间未并行跑 Cargo/其他基准。
+
+原图为[大图指南](LARGE-IMAGES.md)中的 8742×11656、101.9MP progressive JPEG；effort=7（随包严格重构示例）、1 文件 worker、120MP/12288MiB。正式测量 CLI SHA-256 `7d6449149e5d106057bfddee70ea5492bc19b5b6de9516874e77beb952957c5d`，冻结的签名 v44 为 `30bc4843bb55dd482942834247a9beb7aa713eae018e13aa707205fe00a13fe7`，显式指定同一 libjxl 0.13.0/Vips 8.19.0。原始[正式报告](../out/v45-threads-final/results.json)共 **68 个进程、158 个任务全部成功**，原片/两个 EXE 前后哈希不变，18 次恢复全部与原 JPEG 逐字节相同。所有线程配置输出 JXL 哈希相同，仍为 v44 的 `c4710f5f153a4b45e7f39b2e9efff38b9a189aa05ba8324b08ef12271c0f8240`。最早未配置冻结版运行库的探针失败，只作脚本诊断，不计入此报告。
+
+### 单张 101.9MP 大图
+
+完整墙钟单位秒，内存单位 MiB；下表均为三轮中位数：
+
+| 内部线程 | JPEG→JXL（含重构校验） | JXL→JPEG | 压缩平均 CPU 核数 | 压缩工作集峰值 | 压缩提交峰值 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9.565 | 5.303 | 1.00 | 3280.2 | 6403.2 |
+| 2 | 7.465 | 4.655 | 1.29 | 3291.9 | 6436.1 |
+| 4 | 6.416 | 4.281 | 1.51 | 3292.6 | 6441.2 |
+| 8 | 5.906 | 4.163 | 1.69 | 3290.0 | 6452.9 |
+| 12 | 5.785 | 4.065 | 1.82 | 3280.1 | 6465.2 |
+| 24 | 5.609 | 4.067 | 2.20 | 3280.6 | 6476.8 |
+
+1→8/12/24 线程的完整压缩倍率为约 1.62×/1.65×/1.71×，12→24 只再快约 3%；恢复 12→24 无可辨收益。单次 v44 参照中，设置 1/12 线程分别为 9.566/9.439 秒、约 1.00 核，证明旧严格路径忽略线程设置；此参照各仅一轮，不单独作为新旧性能统计。
+
+增加内部线程没有复制整个大图工作区：1→24 的提交峰值中位数只增加约 74MiB，工作集约 3.2GiB。但约 6.3GiB 的提交明显高于工作集，调度预留仍为约 9767.5MiB，不能把预算直接削到工作集。这里只能证明此样本/effort/1..24 范围，不能保证所有图或 64 线程的额外内存都如此小。
+
+内部线程不是全部阶段的并行度。随包 libjxl 源码 `lib/jxl/encode.cc::JxlEncoderAddJPEGFrame` 直接调用 `ParseJPG` 和无 runner 参数的 `EncodeJPEGData`；JPEG 写出 `WriteJpeg` 也无 runner 参数。库的并行范围任务会利用线程池，JPEG 解析/重构信息和串行写出仍限制端到端 CPU。这里没有逐阶段计时，不能据此给每一阶段分配精确耗时，也不宣称 24 线程可跑满 24 核。
+
+### 4GiB 预算下的 5K 批次
+
+将同一原图等比缩至 **3840×5120**、Q95 JPEG，四份字节相同副本组成一批（不是四张独立照片）；每组 3 轮，effort=7，4096MiB。单项预约约 1892.8MiB，两项约 3785.5MiB，所以 4 文件 worker 也最多同时准入两项。完整墙钟为四项全部完成时间，不能将重叠的任务执行时间和当成墙钟。
+
+| 文件 worker 上限 | 每任务内部线程 | 四图墙钟 s | 平均 CPU 核数 | 工作集峰值 MiB | 提交峰值 MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 2.987 | 1.01 | 415.4 | 1058.3 |
+| 1 | 4 | 2.382 | 1.26 | 418.2 | 1064.1 |
+| 1 | 8 | 2.283 | 1.36 | 417.6 | 1066.5 |
+| 1 | 12 | 2.264 | 1.34 | 417.9 | 1068.3 |
+| 2 | 2 | 1.392 | 2.28 | 814.0 | 2117.6 |
+| 2 | 4 | 1.295 | 2.54 | 813.7 | 2120.1 |
+| 2 | 8 | 1.234 | 2.80 | 809.0 | 2109.6 |
+| 2 | 12 | 1.228 | 3.05 | 815.6 | 2123.4 |
+| 4 | 2 | 1.401 | 2.25 | 813.9 | 2117.0 |
+| 4 | 4 | 1.288 | 2.55 | 812.5 | 2118.0 |
+
+结论是**两层并发配合**：本机少量超大图可用 8–12 内部线程；多图在预算允许时保留 2 文件 worker，每任务 8 线程已接近此样本最佳吞吐，12 相比 8 仅约 0.5% 差异，不能据此保证 12 更快。提高文件 worker 上限不能绕过内存准入，多线程也不能消除 libjxl 串行阶段。保留现有启动自动建议 `available CPUs / workers`、上限 12，显式 1..64 仍尊重用户；没有按有限样本全局改其他编码器的默认线程，更没有据单图实测压低内存估计。后续若继续改善，应先测 JPEG 解析/编码/重构校验的阶段占比，再评流式内存或库算法，避免只堆线程。
+
+复跑：
+
+```powershell
+python -B scripts/jxl_threads_benchmark.py 'Machi 馬吉 - The Herta Swimsuit (1).jpg' --baseline out/v45-base/imag2-v44.exe --out out/new-jxl-threads --threads 1 2 4 8 12 24 --rounds 3 --batch
+python -B scripts/jxl_threads_summary.py out/new-jxl-threads/results.json
+```
+
+测量之后只补齐共享加载器的 Unix 裸 soname 系统搜索分支（Windows 路径行为不变）。最终源码回归、最终构建和冒烟报告的绑定见 [HANDOFF](../HANDOFF.md)；本节计时严格绑定上述测量 EXE，不冒充签名发布包或跨平台实测。
+
 ## v43 · Wuffs PNG 解码候选负结果（2026-12-17，未合入）
 
 ### 先确认能加速哪一段

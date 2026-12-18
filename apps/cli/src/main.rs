@@ -106,9 +106,9 @@ enum Command {
         collision: Option<Collision>,
         #[arg(long, default_value_t = SchedulerConfig::default().file_workers)]
         workers: usize,
-        /// Threads per file (default: available CPUs / workers, clamped to 1..12).
-        #[arg(long)]
-        backend_threads: Option<usize>,
+        /// Threads per file (default: 4; explicit range 1..64).
+        #[arg(long, default_value_t = SchedulerConfig::default().backend_threads)]
+        backend_threads: usize,
         /// Shared admission budget in MiB. Jobs queue until their estimate fits.
         #[arg(long, default_value_t = SchedulerConfig::default().memory_budget_mb)]
         memory_mb: u64,
@@ -237,7 +237,7 @@ fn run(cli: Cli) -> Result<i32> {
             let config = AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
-                backend_threads: 2,
+                backend_threads: SchedulerConfig::default().backend_threads,
             };
             let options = dependencies::InstallOptions {
                 offline,
@@ -286,7 +286,7 @@ fn run(cli: Cli) -> Result<i32> {
             let config = AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
-                backend_threads: 2,
+                backend_threads: SchedulerConfig::default().backend_threads,
             };
             if gpu {
                 print_json(&imag2_adapters::discover_gpu(&config).components)?;
@@ -335,8 +335,6 @@ fn run(cli: Cli) -> Result<i32> {
                     "report path already exists; choose a new path",
                 ));
             }
-            let backend_threads =
-                backend_threads.unwrap_or_else(|| SchedulerConfig::recommended_threads(workers));
             let scheduler = SchedulerConfig {
                 file_workers: workers,
                 backend_threads,
@@ -419,6 +417,49 @@ fn run(cli: Cli) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_defaults_to_four_internal_threads_independent_of_workers() {
+        let Cli {
+            command:
+                Command::Run {
+                    workers,
+                    backend_threads,
+                    ..
+                },
+            ..
+        } = Cli::try_parse_from(["imag2", "run", "--workflow", "workflow.json", "input.jpg"])
+            .unwrap()
+        else {
+            panic!("expected run command");
+        };
+        assert_eq!(workers, 2);
+        assert_eq!(backend_threads, 4);
+
+        let Cli {
+            command:
+                Command::Run {
+                    workers,
+                    backend_threads,
+                    ..
+                },
+            ..
+        } = Cli::try_parse_from([
+            "imag2",
+            "run",
+            "--workflow",
+            "workflow.json",
+            "--workers",
+            "6",
+            "input.jpg",
+        ])
+        .unwrap()
+        else {
+            panic!("expected run command");
+        };
+        assert_eq!(workers, 6);
+        assert_eq!(backend_threads, 4);
+    }
 
     #[test]
     fn late_report_conflict_preserves_stdout_and_existing_file() {

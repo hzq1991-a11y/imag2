@@ -731,7 +731,8 @@ mod tests {
     #[test]
     #[ignore = "requires installed libvips; set IMAG2_VIPS_DLL or VIPSHOME"]
     fn typed_outputs_and_writable_input_isolation() -> Result<()> {
-        let backend = VipsBackend::load(None, 2)?;
+        let backend =
+            VipsBackend::load(None, imag2_core::SchedulerConfig::default().backend_threads)?;
         run(&backend.api)
     }
 

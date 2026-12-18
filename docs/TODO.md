@@ -1,5 +1,31 @@
 # imag2 TODO
 
+## v47 默认每任务4内部线程、本地签名打包（2026-12-18，本地候选未发布）
+
+- [x] 按用户要求把库/CLI/桌面每任务默认 `backend_threads` 固定为4，取消按 CPU/文件worker自动分摊并删除 `recommended_threads`；文件worker默认仍2，`--workers 6` 不传内部线程时为6×4，CLI/桌面显式 `--backend-threads` 仍1..64。同步延迟示例、帮助与文档；未改质量、内存估算和预算默认。
+- [x] 统一 libvips 进程级固定线程与测试夹具（此前硬编码2在默认改4后触发线程不匹配）；新增 CLI 默认/`--workers 6` 单测并更新桌面、lazy startup 断言。
+- [x] 最终 `cargo fmt --all --check`、严格离线 Clippy、全工作区含 ignored 串行测试全部通过（0 failed/0 ignored，adapter lib 201 passed）；`python -B scripts/test_package_release.py` 5 tests OK，打包/验包脚本编译检查通过。
+- [x] 构建 release，并在正常完整性暂存区用本地证书签名/时间戳两 EXE；最终 CLI 9,156,336 B、SHA-256 `A303C090F804FAAF93C7EF66340CDAD2029CA6705D0118C0CF762A79F689F78E`，desktop 31,839,984 B、`9AD470A2EC99374B73F4B079936BB87DB021E3BF68E39ECD5B5A8322C42F23B3`；签名校验 Valid，回填 target 并设 Medium。**交付后勿再编译覆盖签名。**
+- [x] 生成 `out/release-v47/imag2-v47-windows-x64.zip`：35,572,717 B、174 条目、SHA-256 `419d82a435c0355f14136082ac34994e242d11a3c698f1ead22ac8c3d52069cc`、Medium。独立正常完整性目录验包 doctor/软件/两家硬件/两家解码/桌面存活5秒全部通过，包内EXE哈希同最终签名构建且签名 Valid；最终 CLI/桌面 `--help` 实测默认4。[验包](../out/release-v47/verification.json)、[交接](../HANDOFF.md)。
+- [x] 更新交接、TODO、根 README、打包 README 与本地发布绑定；最终文本卫生 0 问题。仅本地候选，未推送 GitHub/Release，未动 v44 正式签名包；本地自签名仅本机 CurrentUser 信任，非公共 CA。
+- [ ] 继续 v45/v46 的后续方向：分阶段测JPEG解析、系数编码、重构写出，评估流式内存/上游算法；更多图型、effort、64线程和 Unix 实机待验证。v47 只是线程默认值和本地打包，不宣称 CPU 满载或固定内存上限。
+
+## v46 严格 JXL 恢复方向独立内存准入（2026-12-18，本地未发布）
+
+- [x] 确认v45内部线程虽已生效，严格恢复仍共用编码估算导致有限预算过大：101.9MP图旧恢复预约9711.4MiB，实测提交约2GiB，只能串行。`crates/imag2-adapters/src/jxl.rs` 把共用估算拆为 `StrictWorkspace::{Encode,Restore}`：编码仍 `像素数×96+JPEG源字节×8+64MiB`，恢复 `像素数×32+JXL源字节×8+64MiB`；规划与执行同阶段同源字节数，带溢出检查。未改质量/effort/线程默认/schema/依赖/完整逐字节验证。
+- [x] 7张真实照片、3种内部线程（1/8/12）×3轮共63次恢复全部等于原JPEG，输入/生成JXL/CLI未变；101.9MP恢复提交1964.4–1980.4MiB、工作集760.0–762.5MiB，墙钟t1/8/12中位5.372/4.138/4.143s。新恢复估算3492.1MiB、旧9711.4MiB，7张估算/最坏提交1.76–2.29倍；编码估算9767.5MiB不变。[恢复报告](../out/v46-restore-memory/results.json)、[基准](BENCHMARKS.md)、[参数](PARAMETERS.md)、[大图指南](LARGE-IMAGES.md)。
+- [x] 最终重建CLI完整准入复验：v45在4096MiB拒绝恢复，v46默认/显式4096MiB恢复成功（约4.10/4.12s、提交约1.98GB）；编码4096MiB仍拒绝、12288MiB仍成功且JXL同v44。12288MiB下2 worker×12内部线程两份大图JXL，v46同时准入两项，批次墙钟中位8.126→4.323s（约1.88×），平均CPU 1.37→2.71核，调度预约9711.4→6984.3MiB、提交1979.9→3928.1MiB；全部输出精确、源/EXE前后不变。[最终验收](../out/v46-restore-admission-final/results.json)、[脚本](../scripts/jxl_restore_admission.py)。
+- [x] 最终fmt、严格离线Clippy、全工作区含ignored串行回归通过（0 failed/0 ignored）；最终CLI/桌面release构建成功，CLI SHA-256 `56e00c7fc8a855edc8c42ed4ff0cf25a44bb1db9b69ba62a6c52a3b13cfafae8`，并在该CLI上重跑全部准入/并发验收。6份既有文本+4份新增脚本卫生为0问题/0排除，见`out/v46-base/health-*.json`；未打包/签名/推送/Release，也未动v44正式签名副本。
+- [ ] 继续分阶段测JPEG解析、系数编码、JPEG重构写出，评流式内存/上游算法；更多图型、effort、64线程与Unix实机待验证。本轮仅修正恢复准入估算，不视为硬内存上限，也不声称CPU已充分利用；不可据此下调编码估算。
+
+## v45 严格 JPEG↔JXL 内部多线程（2026-12-18，本地未发布）
+
+- [x] 确认普通像素JXL原有runner，而严格重构未设置parallel runner；补齐JPEG→JXL、独立重构校验、JXL→JPEG与DNG有损JPEG条带的线程透传。共享runner提取为独立模块，不让严格opaque API依赖像素ABI；每调用独占上下文，保持析构顺序、取消、输出边界与完整逐字节校验。
+- [x] 三轮1/2/4/8/12/24线程真实101.9MP图和4GiB四图批次共68进程/158任务全部成功；18次恢复原JPEG字节相同，跨线程JXL输出同v44，输入/EXE前后未变。[原始报告](../out/v45-threads-final/results.json)、[完整数据](BENCHMARKS.md)、[脚本](../scripts/jxl_threads_benchmark.py)。测量后仅补Unix裸soname搜索分支，Windows路径不变；最终二进制另做冒烟绑定。
+- [x] 少量大图推荐每任务8–12内部线程；内存允许时保留2文件worker，四图批次w2/t8与w2/t12约1.234/1.228s，继续加到4文件worker受准入限制无益。保留原自动建议上限12与显式1..64，未改全局默认、96B/px保守内存估计或默认4GiB预算；不把3.2GiB工作集误当6.3GiB提交内存或9.5GiB预约。
+- [x] 完整fmt、严格Clippy、工作区含ignored串行回归通过（0失败/0忽略），最终CLI/桌面release构建成功；最终CLI再跑8/12线程真实大图压缩与恢复共4项全部成功，JXL同v44、JPEG逐字节恢复，源/EXE前后哈希不变。[最终冒烟](../out/v45-final-smoke/results.json)；9份既有文件同范围与3份新增文件文本卫生均0问题/0排除。最终EXE哈希、构建权限与未发布边界见[交接](../HANDOFF.md)。
+- [ ] 后续先分阶段测JPEG解析、系数编码和重构JPEG写出，再评流式内存/上游算法；更多照片、effort、64线程和Unix实机待扩展。当前24线程平均约2.2核，不能用继续堆内部线程替代串行瓶颈分析；不因单图测量贸然降低准入预算。未发布或改动桌面正式v44签名副本。
+
 ## v44 运行期写入拒绝诊断 · Low 启动令牌（2026-12-17，当前）
 
 - [x] 复现用户 `io`/os error 5：目标目录 `C:\Users\Administrator\图片\新建文件夹` 对当前 Administrator 有继承 FullControl 且无 Deny ACE，Defender CFA 关闭；正常限制令牌可创建/删除临时探针。用 DSH 默认 Low Mandatory Level 令牌运行最终签名 v44 CLI，在编码前 `tempfile_in` 阶段约 20ms 精确复现相同错误，报告见[Low 令牌](../out/diagnose-write-v44/low-token-report.json)。

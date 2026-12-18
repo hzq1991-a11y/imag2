@@ -271,7 +271,7 @@ fn editable_output(export: &ExportSpec) -> std::result::Result<OutputFormat, Str
     Ok(format)
 }
 
-const HELP: &str = "imag2-desktop [OPTIONS] [FILE_OR_DIRECTORY ...]\n\n  --output-dir PATH     Common destination (default: beside each input)\n  --preset PATH         Load a workflow JSON before importing paths\n  --no-recursive        Import only the top level of directories\n  --vips-library PATH   Explicit libvips DLL path\n  --jxl-library PATH    Explicit libjxl DLL path\n  --backend-threads N   Backend threads fixed at startup (1-64; default: half available CPUs, up to 12)\n  --                    Treat remaining arguments as paths\n  -h, --help            Print this help without opening a window\n\nOpen About to check runtime libraries. Use imag2 doctor --gpu for full diagnostics.\n";
+const HELP: &str = "imag2-desktop [OPTIONS] [FILE_OR_DIRECTORY ...]\n\n  --output-dir PATH     Common destination (default: beside each input)\n  --preset PATH         Load a workflow JSON before importing paths\n  --no-recursive        Import only the top level of directories\n  --vips-library PATH   Explicit libvips DLL path\n  --jxl-library PATH    Explicit libjxl DLL path\n  --backend-threads N   Backend threads fixed at startup (1-64; default: 4)\n  --                    Treat remaining arguments as paths\n  -h, --help            Print this help without opening a window\n\nOpen About to check runtime libraries. Use imag2 doctor --gpu for full diagnostics.\n";
 
 #[derive(Default)]
 struct Startup {
@@ -290,8 +290,6 @@ fn parse_args_from(
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> std::result::Result<Option<Startup>, String> {
     let mut options = Startup::default();
-    options.adapters.backend_threads =
-        SchedulerConfig::recommended_threads(SchedulerConfig::default().file_workers);
     let mut args = args.into_iter();
     while let Some(argument) = args.next() {
         let flag = argument.to_string_lossy();

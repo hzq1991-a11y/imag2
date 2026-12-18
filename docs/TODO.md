@@ -1,13 +1,14 @@
 # imag2 TODO
 
-## v47 默认每任务4内部线程、本地签名打包（2026-12-18，本地候选未发布）
+## v47 默认每任务4内部线程、签名打包与 GitHub 发布（2026-12-18，已发布）
 
 - [x] 按用户要求把库/CLI/桌面每任务默认 `backend_threads` 固定为4，取消按 CPU/文件worker自动分摊并删除 `recommended_threads`；文件worker默认仍2，`--workers 6` 不传内部线程时为6×4，CLI/桌面显式 `--backend-threads` 仍1..64。同步延迟示例、帮助与文档；未改质量、内存估算和预算默认。
 - [x] 统一 libvips 进程级固定线程与测试夹具（此前硬编码2在默认改4后触发线程不匹配）；新增 CLI 默认/`--workers 6` 单测并更新桌面、lazy startup 断言。
 - [x] 最终 `cargo fmt --all --check`、严格离线 Clippy、全工作区含 ignored 串行测试全部通过（0 failed/0 ignored，adapter lib 201 passed）；`python -B scripts/test_package_release.py` 5 tests OK，打包/验包脚本编译检查通过。
 - [x] 构建 release，并在正常完整性暂存区用本地证书签名/时间戳两 EXE；最终 CLI 9,156,336 B、SHA-256 `A303C090F804FAAF93C7EF66340CDAD2029CA6705D0118C0CF762A79F689F78E`，desktop 31,839,984 B、`9AD470A2EC99374B73F4B079936BB87DB021E3BF68E39ECD5B5A8322C42F23B3`；签名校验 Valid，回填 target 并设 Medium。**交付后勿再编译覆盖签名。**
 - [x] 生成 `out/release-v47/imag2-v47-windows-x64.zip`：35,572,717 B、174 条目、SHA-256 `419d82a435c0355f14136082ac34994e242d11a3c698f1ead22ac8c3d52069cc`、Medium。独立正常完整性目录验包 doctor/软件/两家硬件/两家解码/桌面存活5秒全部通过，包内EXE哈希同最终签名构建且签名 Valid；最终 CLI/桌面 `--help` 实测默认4。[验包](../out/release-v47/verification.json)、[交接](../HANDOFF.md)。
-- [x] 更新交接、TODO、根 README、打包 README 与本地发布绑定；最终文本卫生 0 问题。仅本地候选，未推送 GitHub/Release，未动 v44 正式签名包；本地自签名仅本机 CurrentUser 信任，非公共 CA。
+- [x] 更新交接、TODO、根 README、打包 README 与本地发布绑定；最终文本卫生 0 问题。本地自签名仅本机 CurrentUser 信任，非公共 CA；未动 v44 正式签名包。
+- [x] 推送已审源码到 GitHub `main`（发布提交 `f577966785ed31a422bc32fb81cedf605bd4b3b2`，tree `53bf475be8e0e419cc6f865630d740d038664146`，328 文件逐 blob 一致），轻量标签 `v47` 同提交。创建并公开 [v47 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v47) id `487295871`（`2026-12-18T02:22:57Z`）；ZIP/证书资产 id `898915673`/`898932176`，服务端 digest 与匿名下载回读大小、SHA-256 均与本地一致，见[发布记录](../out/release-v47/github-release.json)。之后仅追加文档记录，不改标签/资产。
 - [ ] 继续 v45/v46 的后续方向：分阶段测JPEG解析、系数编码、重构写出，评估流式内存/上游算法；更多图型、effort、64线程和 Unix 实机待验证。v47 只是线程默认值和本地打包，不宣称 CPU 满载或固定内存上限。
 
 ## v46 严格 JXL 恢复方向独立内存准入（2026-12-18，本地未发布）

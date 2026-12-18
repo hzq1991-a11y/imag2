@@ -1,6 +1,6 @@
 # imag2 交接文档（HANDOFF）
 
-## 2026-12-18 · v47 默认每任务 4 内部线程、本地签名打包（本地候选，未发布，当前）
+## 2026-12-18 · v47 默认每任务 4 内部线程、签名打包与 GitHub 发布（已发布，当前）
 
 用户要求「直接每个内部4线程，我自己再搞6worker就可以了。构建、打包、签名。」本轮把每任务默认 `backend_threads` 固定为 4，不再按 CPU/文件 worker 自动分摊；文件 worker 默认仍为 2，但 `--workers 6` 且不传 `--backend-threads` 时为 **6 文件 worker × 每任务 4 内部线程**，显式 CLI/桌面 `--backend-threads` 仍可 1..64。编码质量、内存估算、默认预算与文件 worker 默认值未改。
 
@@ -9,7 +9,7 @@
 - **门禁与改动原因。** 最终 `cargo fmt --all --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`、`cargo test --offline --workspace --all-targets --quiet -- --include-ignored --test-threads=1` 全部通过（0 failed/0 ignored；含 adapter lib 201 passed、CLI/桌面默认4、硬件与集成套件）。先前回归只暴露测试夹具从2改到4时与 libvips 进程级已固定线程不一致（`scheduler backend_threads=4 differs...`/`libvips concurrency was fixed...`），已统一修复，不是生产回归。`python -B scripts/test_package_release.py` 5 tests OK；打包/验包脚本 `py_compile` 通过。卫生报告见 `out/v47-base/health-after.json`。
 - **最终构建与签名。** `cargo build --release --offline -p imag2-cli -p imag2-desktop` 成功。在正常完整性暂存区 `C:\Users\Administrator\Documents\imag2-v47-release` 用本地 imag2 代码签名证书（SHA-1 `E2D8473C35B110440550199C5287E7E73D449BF4`）和 DigiCert 时间戳经 `signtool verify /pa /v` 验证两 EXE 无警告/错误，再回填 `target/release` 并设 Medium。最终 **CLI `imag2.exe` 9,156,336 B，SHA-256 `A303C090F804FAAF93C7EF66340CDAD2029CA6705D0118C0CF762A79F689F78E`**；**desktop `imag2-desktop.exe` 31,839,984 B，SHA-256 `9AD470A2EC99374B73F4B079936BB87DB021E3BF68E39ECD5B5A8322C42F23B3`**。`Get-AuthenticodeSignature` 两者 Valid；签名时间 `2026-12-18 09:31:21`。私钥不可导出；与 v44 相同，这是本机 CurrentUser 信任的本地自签名，不是公共 CA。
 - **ZIP 与独立验包。** `out/release-v47/imag2-v47-windows-x64.zip`，**35,572,717 B、174 条目、SHA-256 `419d82a435c0355f14136082ac34994e242d11a3c698f1ead22ac8c3d52069cc`**，Medium；包含最终签名 EXE、更新 README 及 v46 等已有文档/运行库。在正常完整性独立目录 `C:\Users\Administrator\Documents\imag2-v47-release\verify` 解压验包 exit0：doctor、软件、NVIDIA、NVIDIA decode、Intel、Intel decode、桌面存活5秒全部通过；`out/release-v47/verification.json` 中 `software_succeeded=1`、`bytes=35572717`、`entries=174`，`doctor` 显示 libvips `concurrency=4 process-wide`、两家 JPEG `backend threads 4`；包内 EXE 哈希等于最终签名构建且 Authenticode Valid。[公钥证书](out/release-v47/imag2-v47-local-code-signing.cer) 1,114 B、SHA-256 `EF1504DA7DB82C3A075BE6D3CD6D9FC1CFFB5CB07C8EFF6E91B946C2D64A2125`。最终签名 CLI/桌面 `--help` 实测默认 `--backend-threads 4`，CLI `--workers` 默认仍为 2。
-- **交付范围。** 仅本地构建、签名、打包和验收；未推送 GitHub、未改 Release、未动 v44 正式签名副本。**重新 `cargo build` 会覆盖签名，不要在交付后重编。** 本文件/`docs/TODO.md`/根 `README.md` 与 `out/release-v47/release-binding.json` 是最终本地交接记录。
+- **GitHub 发布。** 发布提交 `f577966785ed31a422bc32fb81cedf605bd4b3b2`（tree `53bf475be8e0e419cc6f865630d740d038664146`，328 个文件逐 blob 与本地已审 tree 一致）已推送 `main`，轻量标签 `v47` 指向同一提交；[v47 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v47) id `487295871` 于 `2026-12-18T02:22:57Z` 正式公开（非 draft、非 prerelease、latest）。ZIP 资产 id `898915673`（35,572,717 B）和证书资产 id `898932176`（1,114 B）的 GitHub 服务端 digest 与本地一致；匿名下载回读 `out/release-v47/online-download-check.zip` 及 `.cer` 大小、SHA-256 均一致。证据见[GitHub 发布记录](out/release-v47/github-release.json)与[发布源码核验](out/release-v47/release-source-verification.json)。Release 标签/资产保持在这个发布提交；之后只追加文档记录提交，不改资产或标签，v44 正式包未动。**重新 `cargo build` 会覆盖签名，不要在交付后重编。**
 
 ## 2026-12-18 · v46 严格 JXL 恢复方向独立内存准入（本地开发，未发布，当前）
 

@@ -4,34 +4,6 @@
 
 当前版本 **v47**：[下载 v47 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v47) · [完整文档](docs/) · [许可证](COPYING)
 
-**v47 已发布 · JXL 内部多线程、恢复内存优化与默认 4 线程**：v45 为严格 JPEG↔JXL 路径接入 libjxl 内部多线程，v46 为恢复方向建立独立内存估算，v47 将每任务默认内部线程固定为 **4**，不再按 CPU/文件 worker 自动分摊；文件 worker 默认仍为 2，`--workers 6` 且不传 `--backend-threads` 时即 **6×4**，显式 `--backend-threads` 仍可 1..64。已在本机签名、独立验包（CLI/桌面默认 4、软件/硬件/桌面启动均通过）。[下载 Windows x64 便携包](https://github.com/hzq1991-a11y/imag2/releases/download/v47/imag2-v47-windows-x64.zip)，SHA-256 `419d82a435c0355f14136082ac34994e242d11a3c698f1ead22ac8c3d52069cc`；为项目本地自签名（非公共 CA），详见 [v47 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v47)、[交接](HANDOFF.md)顶部与[参数](docs/PARAMETERS.md)。
-
-**v44 已发布 · 大图修复**：约 1 亿像素的相机 JPEG 可能先触发默认像素/内存预算，而非解码器损坏。新增可操作的尺寸/预算提示、显式 8K AVIF 缩放示例，并修正 Intel 超大单帧 AV1 自动写出未定义 level 7.x 导致独立解码失败的问题；保留独立完整验证与原有默认限制。原因、命令和边界见[大图指南](docs/LARGE-IMAGES.md)；Windows x64 便携包见 [v44 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v44)。发布包已于 2026-12-17 用 High 完整性构建上下文重编并在本机签名，交付文件为正常 Medium；这是项目专用自签名证书而非公共 CA，UAC 仍为 `asInvoker`，其他机器可能仍警告。当前校验值、签名边界与替换记录见[交接](HANDOFF.md)。
-
-**运行权限提示**：若从限权终端或自动化宿主启动，即使 EXE 已签名，子进程仍可能只有 Low 完整性，写普通用户目录会报 `os error 5`。请关闭旧窗口，从正常 Windows 文件管理器直接运行 `imag2-desktop.exe`；不要把这类错误误判为编解码失败。诊断证据见[交接](HANDOFF.md)顶部 v44 运行期写入拒绝记录。
-
-**v33 本机验收完成，尚未发布**：新增显式 Intel JPEG 硬件编解码，以及本项目规范双 item HEIC Alpha 的 NVIDIA/Intel 8/10 位双图硬解。格式、严格 Clippy、全工作区含 ignored 硬件测试、release 双程序构建及 CLI 验收已通过；验证与性能结论仅针对本机已测样本和配置。
-
-**v34 开发进展**：扩展 NVIDIA/Intel HEIF 与 Intel JPEG 的硬解软编组合，可输出普通像素 JXL 或显式 libvips saver；Intel JPEG 复用独占 oneVPL 会话。本机合成图热批次执行较v33快约8–29倍，但相同样本CPU仍更快，普通Auto JPEG继续软件路线。边界与数据见 [SDK直连](docs/GPU-DIRECT.md) 和 [基准](docs/BENCHMARKS.md)。
-
-**v35 开发进展**：Intel JPEG 全范围 BT.601 转换按偶数行带并行，保持旧版逐字节结果；5K纯转换双线程约快1.6倍，完整照片批次未显示稳定的普遍提速。NVIDIA 驱动 JPEG Hybrid（CUDA+CPU）已完成测试图及2K/5K照片实际解码与独立像素核对，目前为隔离诊断探针，尚无生产 JPEG 入口。普通Auto JPEG继续软件路线。
-
-**v36 开发进展**：NVIDIA JPEG Hybrid（CUDA+CPU）已接入生产，工作流显式写 `"backend":"nvidia"`、输入为 `.jpg`/`.jpeg` 时，报告后端为 `nvidia-jpeg`。可硬解到 PNG、TIFF、WebP 无损、普通像素 JXL、显式 libvips saver，或硬解后由 libvips **软件重编码 JPEG**；[NVIDIA JPEG 示例](examples/nvidia-jpeg.json)同时演示 PNG 解码与软件 JPEG 重编码。NVIDIA JPEG 路径只提供解码，没有 NVIDIA JPEG 硬件编码；仍遵循严格 baseline420 8 位单帧、Strip + Unmanaged 与偶数尺寸输入限制。默认 Auto 的普通 JPEG 路线不变。实际路线见任务 `verification.method`，例如 `NVIDIA JPEG Hybrid (CUDA+CPU) decode; libvips software JPEG encode`。
-
-**v37 开发进展**：NVIDIA JPEG Hybrid 生产路径现在复用进程内有界 CUDA primary context 与驱动模块，仍逐图创建/销毁 parser、decoder、lock 等资源，失败会驱逐缓存；三张真实照片 2K/5K 的分阶段测量和 576 项完整生产任务验证通过。完整批次墙钟较 v36 改善 **1.09–1.90×**（随尺寸/目标编码/worker 变化），旧新 NVIDIA 输出 SHA-256 一致；Auto 软件仍在所测八组全部更快，因此普通 JPEG 继续软件路线，显式 NVIDIA 仍是按需选择。生命周期、实测范围和复跑见 [SDK 直连](docs/GPU-DIRECT.md) 与 [基准](docs/BENCHMARKS.md)。公开 Release 仍为 v32，未打包或发布。
-
-**v38 开发进展**：Intel oneVPL 空闲会话池由单槽扩展为**至多四槽的独占借用池**，仍逐图关闭编解码组件；Intel JPEG 原生输出改为按实际写入长度接收的未初始化缓冲，避免先清零最坏 JPEG 容量或整幅 NV12。同语料 720 项 release 验收通过，旧新 NVIDIA 与 v37/新 Intel 输出哈希一致；相对仅扩池版本，最终版 Intel JPEG 热执行中位数下降 **7.5–13.5%**，四组 JPEG 完整墙钟改善 **1.025–1.084×**；PNG 目标与其他差异只在噪声范围，Auto 软件路线仍更快。两家 JPEG 硬件/混合路径及桌面导入现统一识别 `.jpg/.jpeg/.jpe/.jif/.jfi/.jfif`，仍逐字节执行同一严格签名与 profile 校验。详表、范围与复跑见 [基准](docs/BENCHMARKS.md) 和 [SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
-
-**v39 开发进展**：符合条件且无像素操作的 Intel JPEG→JPEG（无 EXIF 旋转/翻转）现在把 oneVPL 解码得到的 **D3D11 NV12 surface 直接交给同会话的 JPEG 编码器**，不再先转为 RGB、重新打包并上传 NV12；编码完成后再取回原始解码帧，用 Rust 解包作独立质量参照，并用 `image` 完整重开输出 JPEG。其他方向、带操作或带方向标签的源仍走原 RGB 路线，显式硬件失败不回退，Auto 与质量参数不改。最终 release 的 720 项同料对照（v38→v39）中，四组 Intel JPEG 热执行中位数下降 **17.6–27.0%**，完整墙钟改善 **1.021–1.212×**（5K 两组 **1.163–1.212×**，2K 双 worker 的 2.1% 接近噪声），Pillow RGB MAE 均值从 **0.040–0.059 降至 0.0090–0.0105**。输出字节有意与旧版不同，各构建内仍稳定；Auto 软件按完整墙钟仍全部更快。详表、范围与复跑见 [基准](docs/BENCHMARKS.md) 和 [SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
-
-**v40 实验未合入**：本轮实测“同厂商硬件 JPEG 解码 → 现有 AVIF/HEIC 硬编”。576/576 任务成功，但在 2K/5K、AVIF/HEIC、NVIDIA/Intel、1/2 worker 的 16 组中，**15 组完整墙钟慢于 v39 的软件 JPEG 解码→目标硬编**（倍率 `0.847–1.126×`，唯一高于 1 的是 5K Intel HEIC 双 worker `1.126×`，未复现的个别正向子组不外推）。原因是硬件 JPEG 解码后仍要转成 RGB 再进目标编码器；没有可信的普遍收益，候选源码与数据只留作[负结果证据](out/v40-jpeg-hw-release/results.json)，已恢复 v39 实现，默认与显式路径均未改变。详见[交接](HANDOFF.md)与[基准](docs/BENCHMARKS.md)。
-
-**v41 开发进展**：显式 Intel、JPEG→JPEG 的直传范围从身份像素扩展到**全部 EXIF 方向及偶数对齐的裁剪、90° 旋转和翻转**；这些变换在同一 oneVPL 会话的 D3D11 VPP 中完成，处理后的显存 NV12 surface 直接进硬编，省去 CPU RGB 解包、打包与重新上传。其他操作/目标/厂商仍走原路线，Auto 与质量参数不变。最终 release 432 项对照通过：八个带几何组逐任务热执行和改善 **1.044–1.612×**，完整墙钟七组 **1.036–1.376×**，余下一组 2K 双 worker 组合为 `0.988×`；其中 5K 四组墙钟 **1.237–1.376×**、执行和 **1.384–1.612×**，收益集中在大图，恒等对照差异属噪声。Pillow 参考 MAE 小幅下降但仍是有损重编码；本轮未重新比较 Auto，不把显式 Intel 的改善当作默认路由依据。详见[基准](docs/BENCHMARKS.md)与[SDK 直连](docs/GPU-DIRECT.md)；未打包或发布。
-
-**v42 发布版**：NVIDIA JPEG 的硬解后色彩交接仍必须经过 CPU，Intel 非直传硬编也共用同一条全范围 BT.601 色彩桥。`imag2` 现为 RGB8↔NV12 增加**运行时 AVX2 分派与标量回退**，全部整数系数、舍入和钳位保持逐字节一致，不改路由、质量或新增依赖。纯转换 release 测量中，5K 单线程 RGB→NV12 为 **1.63×**、NV12→RGB 为 **2.71×**，两线程 **1.60×/2.05×**。真实照片 PNG/Q88 JPEG 的 1200 项五轮对照输出字节全部相同；显式 NVIDIA 八组完整墙钟 **1.0094–1.0928×**、Intel **1.0028–1.0542×**，5K JPEG 最明显但多数只是有限收益，PNG 小变化不能都当稳定提速；Auto 软件路线仍在所测八组更快。详见[基准](docs/BENCHMARKS.md)与[交接](HANDOFF.md)；已随 Windows x64 便携包发布，见 [v42 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v42)。
-
-**v43 实验未合入**：针对 PNG 较慢的反馈，实现了基于 google/wuffs v0.3.6 的常规 RGB/RGBA PNG 输入解码候选，输出在修复分辨率元数据后与基线逐字节一致。但 Wuffs 只有解码器、没有 PNG 编码器，不能直接加速最慢的 PNG 写出；该完整接入在所有实际走 Wuffs 的 release 探针对照中都慢于既有 libvips 路径：默认 PNG→PNG 2K/5K 回退 2.4%/3.9%，PNG fast 回退 4.3%/6.1%，小截图 fast 回退约 25%–41%。全部五份有效报告共 172 个基线与候选任务，其中未走 Wuffs 的 JPEG→PNG 参照差异约 0.5%，不算收益。没有可信收益，故不合入；源码已恢复 v42，Wuffs 不成为生产依赖，候选与原始数据仅留作[负结果归档](out/v43-wuffs-negative-experiment/README.md)，不包含在发布包中。详见[基准](docs/BENCHMARKS.md)。
-
 ## 核心优势
 
 ### 1. AVIF / HEIC 硬件编解码：直接使用 NVIDIA 与 Intel 硬件

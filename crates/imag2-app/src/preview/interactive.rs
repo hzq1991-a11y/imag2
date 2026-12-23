@@ -117,6 +117,7 @@ impl PreviewService {
         if !matches!(
             branch.export.encoder,
             EncoderConfig::Jpeg { .. }
+                | EncoderConfig::Jpegli { .. }
                 | EncoderConfig::Png { .. }
                 | EncoderConfig::WebpLossless
                 | EncoderConfig::Tiff
@@ -224,7 +225,9 @@ impl PreviewService {
         let hardware_software_export = job.hardware_backend().is_some()
             && matches!(
                 job.export.encoder,
-                EncoderConfig::Jxl { .. } | EncoderConfig::Vips { .. }
+                EncoderConfig::Jxl { .. }
+                    | EncoderConfig::Jpegli { .. }
+                    | EncoderConfig::Vips { .. }
             );
         let nvidia_jpeg_export = job.hardware_backend() == Some("nvidia-jpeg")
             && matches!(job.export.encoder, EncoderConfig::Jpeg { .. });

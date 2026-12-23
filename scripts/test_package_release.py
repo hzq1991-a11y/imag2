@@ -37,7 +37,7 @@ class PackageTests(unittest.TestCase):
                 self.put(f'{directory}/bin/{name}.dll', pe)
         lock = json.loads((release.ROOT / release.LOCK).read_text(encoding='utf-8'))
         for item in lock['dependencies']:
-            if item['name'] in ('libheif-verify', 'libde265'):
+            if item['name'] in ('libheif-verify', 'libde265', 'jpegli'):
                 item['binary']['sha256'] = hashlib.sha256(pe).hexdigest()
         self.put(release.LOCK, json.dumps(lock).encode('utf-8'))
         self.put(f'{release.VIPS}/versions.json')
@@ -45,6 +45,8 @@ class PackageTests(unittest.TestCase):
         self.put('third_party/libvpl/LICENSE')
         for name in release.JXL_LICENSES.split():
             self.put(f'{release.JXL}/licenses/LICENSE.{name}')
+        for name in release.JPEGLI_LICENSES:
+            self.put(f'{release.JPEGLI}/{name}')
         for name in release.SOURCE_NOTICES:
             self.put(f'third_party/sources/{name}')
         for name in release.NV_HEADERS:
@@ -71,7 +73,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(len(archive.namelist()), len(set(archive.namelist())))
             self.assertFalse(any('private' in n or 'tool.' in n or '/sources/' in n
                                  for n in archive.namelist()))
-            self.assertEqual(sum(n.endswith('.dll') for n in archive.namelist()), 72)
+            self.assertEqual(sum(n.endswith('.dll') for n in archive.namelist()), 73)
             self.assertNotIn(f'{release.VIPS}/bin/libvips-cpp-42.dll', archive.namelist())
             self.assertEqual({Path(n).stem for n in archive.namelist() if n.startswith(f'{release.JXL}/bin/')},
                              {'brotlicommon', 'brotlidec', 'brotlienc', 'jxl', 'jxl_cms', 'jxl_threads'})
@@ -79,6 +81,7 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(f'{release.VIPS}/bin/vips-modules-8.19/vips-{module}.dll', archive.namelist())
             self.assertIn(f'{release.VIPS}/bin/libjxl.dll', archive.namelist())
             self.assertIn(f'{release.JXL}/bin/jxl.dll', archive.namelist())
+            self.assertIn(f'{release.JPEGLI}/bin/jpegli.dll', archive.namelist())
             self.assertIn(f'{release.VIPS}/etc/ImageMagick-7/policy.xml', archive.namelist())
             self.assertEqual({n for n in archive.namelist() if n.startswith('examples/')},
                              {f'examples/{name}.json' for name in release.EXAMPLES.split()})

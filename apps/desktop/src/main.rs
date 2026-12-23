@@ -12,6 +12,7 @@ mod preview;
 mod queue;
 #[cfg(test)]
 mod retry_tests;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod vips_ui;
@@ -271,7 +272,7 @@ fn editable_output(export: &ExportSpec) -> std::result::Result<OutputFormat, Str
     Ok(format)
 }
 
-const HELP: &str = "imag2-desktop [OPTIONS] [FILE_OR_DIRECTORY ...]\n\n  --output-dir PATH     Common destination (default: beside each input)\n  --preset PATH         Load a workflow JSON before importing paths\n  --no-recursive        Import only the top level of directories\n  --vips-library PATH   Explicit libvips DLL path\n  --jxl-library PATH    Explicit libjxl DLL path\n  --backend-threads N   Backend threads fixed at startup (1-64; default: 4)\n  --                    Treat remaining arguments as paths\n  -h, --help            Print this help without opening a window\n\nOpen About to check runtime libraries. Use imag2 doctor --gpu for full diagnostics.\n";
+const HELP: &str = "imag2-desktop [OPTIONS] [FILE_OR_DIRECTORY ...]\n\n  --output-dir PATH     Common destination (default: beside each input)\n  --preset PATH         Load a workflow JSON before importing paths\n  --no-recursive        Import only the top level of directories\n  --vips-library PATH   Explicit libvips DLL path\n  --jxl-library PATH    Explicit libjxl DLL path\n  --jpegli-library PATH Explicit jpegli bridge DLL path\n  --backend-threads N   Backend threads fixed at startup (1-64; default: 4)\n  --                    Treat remaining arguments as paths\n  -h, --help            Print this help without opening a window\n\nOpen About to check runtime libraries. Use imag2 doctor --gpu for full diagnostics.\n";
 
 #[derive(Default)]
 struct Startup {
@@ -280,6 +281,9 @@ struct Startup {
     preset: Option<PathBuf>,
     no_recursive: bool,
     adapters: AdapterConfig,
+    /// True when --backend-threads was given: an explicit flag beats the saved value.
+    threads_explicit: bool,
+    settings: settings::Loaded,
 }
 
 fn parse_args() -> std::result::Result<Option<Startup>, String> {
@@ -311,9 +315,11 @@ fn parse_args_from(
                     .ok_or_else(|| {
                         "--backend-threads must be an integer from 1 to 64".to_string()
                     })?;
+                options.threads_explicit = true;
             }
             "--no-recursive" => options.no_recursive = true,
-            "--output-dir" | "--preset" | "--vips-library" | "--jxl-library" => {
+            "--output-dir" | "--preset" | "--vips-library" | "--jxl-library"
+            | "--jpegli-library" => {
                 let value = args
                     .next()
                     .ok_or_else(|| format!("{flag} requires a path"))?;
@@ -322,7 +328,8 @@ fn parse_args_from(
                     "--output-dir" => options.output = Some(path),
                     "--preset" => options.preset = Some(path),
                     "--vips-library" => options.adapters.vips_library = Some(path),
-                    _ => options.adapters.jxl_library = Some(path),
+                    "--jxl-library" => options.adapters.jxl_library = Some(path),
+                    _ => options.adapters.jpegli_library = Some(path),
                 }
             }
             _ if flag.starts_with('-') => return Err(format!("unknown option {flag}; use --help")),
@@ -333,7 +340,7 @@ fn parse_args_from(
 }
 
 fn main() {
-    let options = match parse_args() {
+    let mut options = match parse_args() {
         Ok(Some(options)) => options,
         Ok(None) => {
             print!("{HELP}");
@@ -344,6 +351,12 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Settings live beside the executable. An explicit --backend-threads flag
+    // still wins over the remembered value.
+    options.settings = settings::load_default();
+    if !options.threads_explicit {
+        options.adapters.backend_threads = options.settings.settings.backend_threads;
+    }
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
@@ -916,8 +929,12 @@ struct Desktop {
     components: Vec<ComponentStatus>,
     dependencies: Option<DependencyReport>,
     deps_busy: bool,
+    deps_silent: bool,
     deps_proxy: Entity<InputState>,
     deps_offline: bool,
+    saved_settings: settings::SavedSettings,
+    settings_path: Option<PathBuf>,
+    settings_notice: String,
     inputs: Vec<PathBuf>,
     selected_input: Option<usize>,
     input_filter: InputFilter,
@@ -1086,12 +1103,19 @@ impl Desktop {
             cx,
         );
         let naming = text_input("{stem}_{branch}.{ext}", "文件命名模板", window, cx);
-        let defaults = SchedulerConfig::default();
-        let workers = text_input(&defaults.file_workers.to_string(), "1–64", window, cx);
-        let memory = text_input(&defaults.memory_budget_mb.to_string(), "MiB", window, cx);
-        let max_pixels = text_input("100000000", "Pixels", window, cx);
-        let max_input = text_input("512", "MiB", window, cx);
-        let max_files = text_input("100000", "Files", window, cx);
+        // Restored from imag2-settings.json beside the executable; defaults on first run.
+        let saved = options.settings.settings.clone();
+        let workers = text_input(&saved.file_workers.to_string(), "1–64", window, cx);
+        let memory = text_input(&saved.memory_budget_mb.to_string(), "MiB", window, cx);
+        let max_pixels = text_input(&saved.max_pixels.to_string(), "Pixels", window, cx);
+        let max_input = text_input(&saved.max_input_mb.to_string(), "MiB", window, cx);
+        let max_files = text_input(&saved.max_files.to_string(), "Files", window, cx);
+        let deps_proxy = text_input(
+            &saved.deps_proxy,
+            "留空跟随环境变量，off 直连，或 http://127.0.0.1:7890",
+            window,
+            cx,
+        );
         let backend_threads = options.adapters.backend_threads;
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
@@ -1248,17 +1272,24 @@ impl Desktop {
                 _ => {}
             },
         ));
+        subscriptions.push(cx.subscribe(&naming, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.edited(cx);
+            }
+        }));
+        // Resource limits and download options are remembered as they are edited.
         for input in [
-            &naming,
             &workers,
             &memory,
             &max_pixels,
             &max_input,
             &max_files,
+            &deps_proxy,
         ] {
             subscriptions.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.edited(cx);
+                    this.persist_settings(cx);
                 }
             }));
         }
@@ -1301,6 +1332,8 @@ impl Desktop {
             weak.update(cx, |this, cx| this.should_close(cx))
                 .unwrap_or(true)
         });
+        let settings_path = options.settings.path;
+        let settings_notice = options.settings.notice.unwrap_or_default();
         let mut view = Self {
             commands: command_tx,
             events: event_rx,
@@ -1315,13 +1348,12 @@ impl Desktop {
             components: Vec::new(),
             dependencies: None,
             deps_busy: false,
-            deps_proxy: text_input(
-                "",
-                "留空跟随环境变量，off 直连，或 http://127.0.0.1:7890",
-                window,
-                cx,
-            ),
-            deps_offline: false,
+            deps_silent: false,
+            deps_proxy,
+            deps_offline: saved.deps_offline,
+            saved_settings: saved,
+            settings_path,
+            settings_notice: settings_notice.clone(),
             inputs: Vec::new(),
             selected_input: None,
             input_filter: InputFilter::default(),
@@ -1376,7 +1408,11 @@ impl Desktop {
             show_report: false,
             retry_active: false,
             completed: 0,
-            status: "正在后台探测原生库与编码能力…".into(),
+            status: if settings_notice.is_empty() {
+                "正在后台探测原生库与编码能力…".into()
+            } else {
+                format!("{settings_notice} 正在后台探测原生库与编码能力…")
+            },
             error: None,
             log: VecDeque::new(),
             plan_current: false,
@@ -1446,6 +1482,71 @@ impl Desktop {
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.plan_current = false;
         self.invalidate_previews(true);
+        cx.notify();
+    }
+    /// Snapshot the Settings tab into `imag2-settings.json` beside the
+    /// executable. Intermediate edits that do not parse yet (an empty field
+    /// while retyping) leave the last valid file untouched.
+    fn persist_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.settings_path.clone() else {
+            return;
+        };
+        let parsed = (
+            parse_number(&self.workers, "文件并发", 1, 64, cx),
+            parse_number(&self.memory, "内存预算 (MiB)", 1, 1_048_576, cx),
+            parse_number(&self.max_pixels, "像素上限", 1, u64::MAX, cx),
+            parse_number(
+                &self.max_input,
+                "输入文件上限 (MiB)",
+                1,
+                u64::MAX / 1_048_576,
+                cx,
+            ),
+            parse_number(
+                &self.max_files,
+                "输入文件数量上限",
+                1,
+                usize::MAX as u64,
+                cx,
+            ),
+        );
+        let (
+            Ok(file_workers),
+            Ok(memory_budget_mb),
+            Ok(max_pixels),
+            Ok(max_input_mb),
+            Ok(max_files),
+        ) = parsed
+        else {
+            return;
+        };
+        let next = settings::SavedSettings {
+            file_workers: file_workers as usize,
+            backend_threads: self.backend_threads,
+            memory_budget_mb,
+            max_pixels,
+            max_input_mb,
+            max_files: max_files as usize,
+            deps_proxy: self.deps_proxy.read(cx).value().trim().to_string(),
+            deps_offline: self.deps_offline,
+        };
+        if next == self.saved_settings {
+            return;
+        }
+        if let Err(error) = next.scheduler().validate() {
+            self.settings_notice = format!("设置未保存：{error}");
+            cx.notify();
+            return;
+        }
+        match settings::save_to(&path, &next) {
+            Ok(()) => {
+                self.saved_settings = next;
+                self.settings_notice = format!("设置已保存到 {}", path.display());
+            }
+            Err(error) => {
+                self.settings_notice = format!("设置未保存：{error}");
+            }
+        }
         cx.notify();
     }
     fn invalidate_previews(&mut self, thumbnails: bool) {
@@ -1611,8 +1712,10 @@ impl Desktop {
             self.invalidate_previews(false);
         }
         self.tab = tab;
-        if tab == Tab::About && self.dependencies.is_none() && self.idle() {
-            self.request_dependencies(false, cx);
+        if matches!(tab, Tab::About | Tab::Settings) && self.dependencies.is_none() && self.idle() {
+            // About announces the check; Settings refreshes quietly so opening
+            // the tab never replaces the current status line.
+            self.request_dependencies(false, tab == Tab::About, cx);
         }
         cx.notify();
     }
@@ -1650,7 +1753,7 @@ impl Desktop {
         self.tab = next;
         cx.notify();
     }
-    fn request_dependencies(&mut self, install: bool, cx: &mut Context<Self>) {
+    fn request_dependencies(&mut self, install: bool, announce: bool, cx: &mut Context<Self>) {
         if !self.idle() {
             return;
         }
@@ -1661,23 +1764,27 @@ impl Desktop {
             with_ffmpeg: false,
         };
         self.deps_busy = true;
+        self.deps_silent = !announce && !install;
         self.dependencies = None;
         if let Err(error) = self
             .commands
             .send(Command::Dependencies { install, options })
         {
             self.deps_busy = false;
+            self.deps_silent = false;
             self.fail(format!("后台服务已断开：{error}"), cx);
             return;
         }
-        self.status = if install && self.deps_offline {
-            "正在检查本地归档并离线安装…"
-        } else if install {
-            "正在下载并校验运行库（完成后需重启应用）…"
-        } else {
-            "正在检测运行库…"
+        if announce || install {
+            self.status = if install && self.deps_offline {
+                "正在检查本地归档并离线安装…"
+            } else if install {
+                "正在下载并校验运行库（完成后需重启应用）…"
+            } else {
+                "正在检测运行库…"
+            }
+            .into();
         }
-        .into();
         cx.notify();
     }
     fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -1958,20 +2065,24 @@ impl Desktop {
                 WorkerEvent::DependencyProgress(line) => self.status = line,
                 WorkerEvent::Dependencies(report, install) => {
                     self.deps_busy = false;
+                    let silent = std::mem::take(&mut self.deps_silent);
                     let missing = !report.ok();
-                    self.status = if report.message.is_some() {
-                        "依赖处理有提示，请查看“关于”页的详细结果。".into()
-                    } else if missing {
-                        "运行库不完整：可在“关于”页下载缺失运行库，或解压完整测试包。".into()
-                    } else if install {
-                        "运行库已就绪。如有新安装的组件，请重启应用。".into()
-                    } else {
-                        "运行库检测完成。".into()
-                    };
+                    if !silent {
+                        self.status = if report.message.is_some() {
+                            "依赖处理有提示，请查看“关于”页的详细结果。".into()
+                        } else if missing {
+                            "运行库不完整：可在“关于”页下载缺失运行库，或解压完整测试包。".into()
+                        } else if install {
+                            "运行库已就绪。如有新安装的组件，请重启应用。".into()
+                        } else {
+                            "运行库检测完成。".into()
+                        };
+                    }
                     self.dependencies = Some(report);
                 }
                 WorkerEvent::Fatal(error) => {
                     self.deps_busy = false;
+                    self.deps_silent = false;
                     self.phase = Phase::Failed;
                     self.service_ready = false;
                     self.cancel = None;
@@ -2851,21 +2962,21 @@ impl Desktop {
             .child(div().h_flex().gap_2().child(label("下载代理"))
                 .child(div().flex_1().min_w_0().child(Input::new(&self.deps_proxy).disabled(!self.idle() || self.deps_offline).aria_label("下载代理").w_full()))
                 .child(button("deps-offline", if self.deps_offline { "✓ 仅离线" } else { "仅离线" }, self.idle(), self.deps_offline,
-                    cx.listener(|this, _, _, cx| { this.deps_offline = !this.deps_offline; cx.notify(); }))))
+                    cx.listener(|this, _, _, cx| { this.deps_offline = !this.deps_offline; this.persist_settings(cx); cx.notify(); }))))
             .child(div().h_flex().gap_2()
                 .child(button(
                     "check-dependencies",
                     "检测运行库",
                     self.idle(),
                     false,
-                    cx.listener(|this, _, _, cx| this.request_dependencies(false, cx)),
+                    cx.listener(|this, _, _, cx| this.request_dependencies(false, true, cx)),
                 ))
                 .child(button(
                     "install-dependencies",
                     if self.deps_offline { "离线安装缺失项" } else { "下载并安装缺失项" },
                     self.idle(),
                     true,
-                    cx.listener(|this, _, _, cx| this.request_dependencies(true, cx)),
+                    cx.listener(|this, _, _, cx| this.request_dependencies(true, true, cx)),
                 ))
                 .when(self.deps_busy, |row| row.child(note("处理中…", AMBER))))
             .child(note("检测不联网。安装时优先使用本地归档，下载使用 HTTPS，所有归档均校验 SHA-256。安装后请重启应用。", MUTED))
@@ -3663,13 +3774,56 @@ impl Desktop {
 
     fn settings_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let idle = self.idle();
+        // The dependency card reflects the last inventory instead of always
+        // claiming that libraries are missing. Opening Settings triggers a
+        // quiet check when none has run yet (see `navigate`).
+        let (dependency_title, dependency_detail, dependency_color) = match &self.dependencies {
+            None if self.deps_busy => (
+                "依赖管理 · 正在检测运行库…".to_string(),
+                "只读检测，不联网。".to_string(),
+                ACCENT,
+            ),
+            None => (
+                "依赖管理 · 尚未检测".to_string(),
+                "进入本页会自动检测运行库；也可在「关于」页检测与安装。".to_string(),
+                TEXT,
+            ),
+            Some(report) if report.ok() && report.message.is_none() => (
+                "依赖管理 · 运行库齐全".to_string(),
+                "libvips All、libjxl 与 jpegli 已就绪，无需补装。刚安装新组件时请重启应用；更换运行库或显式路径覆盖见「关于」页。".to_string(),
+                GREEN,
+            ),
+            Some(report) if report.ok() => (
+                "依赖管理 · 运行库齐全，有提示".to_string(),
+                report.message.clone().unwrap_or_default(),
+                AMBER,
+            ),
+            Some(report) => {
+                let missing = report
+                    .items
+                    .iter()
+                    .filter(|item| item.required && !item.available)
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>();
+                (
+                    "依赖管理 · 缺少必需运行库".to_string(),
+                    format!(
+                        "缺少：{}。到「关于」页下载并安装缺失项，或解压完整测试包。",
+                        missing.join("、")
+                    ),
+                    AMBER,
+                )
+            }
+        };
         div().v_flex().flex_1().min_h_0().w_full().p_4().gap_3().bg(rgb(PANEL))
-            .child(panel_title("05", "设置", "资源限制用于下一次导入与预检 · 不写入工作流预设"))
+            .child(panel_title("05", "设置", "资源限制用于下一次导入与预检 · 修改后自动保存"))
+            .child(note(format!("设置保存在程序同目录的 {}，重启后沿用；工作流预设仍只包含管线字段。", settings::FILE_NAME), MUTED))
+            .when(!self.settings_notice.is_empty(), |panel| panel.child(note(self.settings_notice.clone(), ACCENT)))
             .child(div().flex_1().min_h_0().overflow_y_scrollbar().v_flex().gap_3()
                 .child(div().h_flex().gap_3().items_center().p_3().rounded_md().bg(rgb(SURFACE)).flex_shrink_0()
                     .child(div().v_flex().gap_1().flex_1().min_w_0()
-                        .child(note("依赖管理 · libvips All 完整版", ACCENT))
-                        .child(note("补装缺失的 libvips All 和 libjxl，支持代理和离线安装。", TEXT)))
+                        .child(note(dependency_title, dependency_color))
+                        .child(note(dependency_detail, TEXT)))
                     .child(button("manage-dependencies", "检测与安装运行库 →", true, true,
                         cx.listener(|this, _, _, cx| this.navigate(Tab::About, cx)))))
                 .child(label("文件并发 · 1–64"))
@@ -3684,8 +3838,8 @@ impl Desktop {
                 .child(label("输入文件数量上限"))
                 .child(Input::new(&self.max_files).disabled(!idle).aria_label("Maximum files").w_full())
                 .child(label("后端线程 · 启动时设置"))
-                .child(note(format!("本进程使用 {} 个后端线程。libvips 加载后固定；重启时使用 --backend-threads N（1–64）。", self.backend_threads), TEXT))
-                .child(note("组件 DLL 路径也在启动时设置：--vips-library PATH / --jxl-library PATH。实际能力见「关于」。", MUTED)))
+                .child(note(format!("本进程使用 {} 个后端线程。libvips 加载后固定；重启时沿用已保存的值，或使用 --backend-threads N（1–64）覆盖。", self.backend_threads), TEXT))
+.child(note("组件 DLL 路径也在启动时设置：--vips-library PATH / --jxl-library PATH / --jpegli-library PATH。实际能力见「关于」。", MUTED)))
     }
 
     fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {

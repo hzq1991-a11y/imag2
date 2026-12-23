@@ -42,6 +42,7 @@ pub(super) fn save(
     encoder.validate()?;
     let (name, mut args) = match encoder {
         EncoderConfig::Jpeg { .. } => ("jpegsave", Args::new()),
+        EncoderConfig::Jpegli { .. } => ("jpegsave", Args::new()),
         EncoderConfig::Png { .. } => ("pngsave", Args::new()),
         EncoderConfig::WebpLossless => ("webpsave", Args::new()),
         EncoderConfig::Tiff => ("tiffsave", Args::new()),
@@ -146,7 +147,7 @@ pub(super) fn save(
         let spec = operation(saver_operation(name))?;
         dispatch::invoke(api, spec, &args, Some(&clean), None, Some(destination)).map(drop)
     } else {
-        backend.save(&clean, output, encoder, profile.is_some())
+        backend.save(&clean, output, encoder, profile, limits, cancel)
     };
     drop(progress);
     cancel.check()?;

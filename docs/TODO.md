@@ -1,6 +1,36 @@
 # imag2 TODO
 
-## v47 默认每任务4内部线程、签名打包与 GitHub 发布（2026-12-18，已发布）
+## v48 签名打包与 GitHub 发布（2026-12-23，已发布）
+
+- [x] 核对无需重编：High 最终候选 v48.1（`imag2.exe` SHA-256 `dcc1fddb1d18657c057085b5e463ed87f037884c7426616eae8f0562b06f0d97`，`imag2-desktop.exe` `85d0db2835888e68cd7595eaf0ce87417d8cd8cb17641b7cba02de534c917b92`）晚于最后源码改动且哈希与交接一致；未重编，交付后也不得重编以免覆盖签名。
+- [x] 在正常完整性暂存区 `C:\Users\Administrator\Documents\imag2-v48-release\sign` 用本地项目证书签名并加 DigiCert 时间戳，`signtool verify /pa /v` 两 EXE 0 警告 0 错误，`Get-AuthenticodeSignature` Valid；回填 `target/release` 并设 Medium。最终 CLI 9,212,144 B SHA-256 `f271ab5a2dc19ab9e38f6dc6119d10b676600ab5d5fc71ae308992d49ab63c85`，desktop 31,931,632 B `b3a3c90d6a9e34dae00f896b0d544e24e70a2d096644e9f949d4154cc32e1d05`。
+- [x] `scripts/package_release.py` 包内 README 增加 v48 说明，`scripts/verify_release.py` 增加 `deps` 与 jpegli 编码校验；`test_package_release.py` 5 tests OK。生成 `out/release-v48/imag2-v48-windows-x64.zip`：35,829,128 B、180 条目、SHA-256 `ad199fde864a7237e79cca93d26cd95c99c52fcb2ba1df48eba40331f03fde26`、Medium；证书 SHA-256 `ef1504da7db82c3a075be6d3cd6d9fc1cffb5cb07c8eff6e91b946c2d64a2125`。独立正常完整性目录验包 exit 0：doctor、deps（message=null、jpegli 0.12.0 可用）、软件、jpegli、NVIDIA/Intel HEIC Alpha 编解码与 Alpha 检查、桌面存活 5 秒全部通过；见 [verification.json](../out/release-v48/verification.json)。
+- [ ] 推送已审源码到 GitHub `main`、标签 `v48` 与公开 Release，核验资产 digest/匿名回读并记录发布提交与发布绑定。
+
+## v48.1 jpegli 接入 JXL/AVIF 输入修复与 ICC 写入（2026-12-23，已随 v48 发布）
+
+- [x] 复现并修复 JXL 输入：`jxl/pipeline.rs::check_pixel_job` 白名单加入 `Jpegli`（此前报 “JXL pixels require a JXL, JPEG, PNG…”）；JXL 解码像素经既有 `VipsBackend::execute_pixels` → `save_jpegli` 编码。JXL 估算按 56 B/px + 32 MiB。
+- [x] 复现并修复 AVIF/HEIC 硬件解码输入：`hardware/gpu.rs::validate` 的软件导出白名单加入 `Jpegli`（此前报 “hardware encoding requires AVIF/HEIC…”）；Gpu 已有 `encoding(job)==None` 分支解码后交 `vips.execute_with_metadata`。NVIDIA/Intel AVIF、10-bit AVIF、AVIF alpha、HEIC/旋转/alpha 均实测成功。
+- [x] **修复 jpegli ICC 从不写入**：`save_jpegli` 原只写裸 JPEG，`convert_srgb` 必报 `independent ICC readback differs...`，`preserve_icc` 仅无 profile 源碰巧通过；`VipsBackend::save` 改为接收 `icc: Option<&[u8]>`，新增 `embed_jpeg_icc` 在 SOI 后写入多段 APP2 `ICC_PROFILE\0`（每段最多 65519 B、≤255 段），`metadata::write` 保留 APP2；DisplayP3 PNG preserve/convert、JXL preserve_icc、AVIF convert_srgb+preserve 均实测 succeeded。
+- [x] 补全硬件 JPEG 解码→jpegli：`core::hardware_backend` 的 `jpeg_outputs` 加 Jpegli，`hardware/jpeg.rs` 白名单/文案加 jpegli（保留 Intel/Nvidia 既有 strip+unmanaged 限制）；实测 JPEG 源 + backend=intel succeeded（intel-jpeg）。
+- [x] 预览不加载 jpegli：`preview/interactive.rs` 的 `hardware_software_export` 加 Jpegli（硬件源交互预览换 Png）；`jxl/pipeline.rs::preview_display` 将 Jpegli 临时换 Png；JXL 预览测试通过。
+- [x] 测试：`vips.rs::icc_embedding_tests` 2 项（512 B 与 70,000 B 多段 ICC 经独立 reader 逐字节读回、拒绝非法入参）；`tests/jpegli_pipeline.rs` 增至 5 个 ignored 测试（新增 ICC preserve/convert、JXL→jpegli+preview、AVIF 硬件→jpegli）。`cargo fmt --all --check`、严格离线 Clippy、全工作区含 ignored 串行测试 exit 0（51 个 ok 结果段，jpegli_pipeline 5/5）、`test_package_release.py` exit 0。
+- [x] High 上下文重编候选：`imag2.exe` 9,204,224 B SHA-256 `dcc1fddb1d18657c057085b5e463ed87f037884c7426616eae8f0562b06f0d97`；`imag2-desktop.exe` 31,923,712 B `85d0db2835888e68cd7595eaf0ce87417d8cd8cb17641b7cba02de534c917b92`（未签名、未打包/发布；正式 v47 资产未动）。release CLI 对 5k JXL、6000×4000 AVIF（auto/intel）、AVIF srgb+preserve、JXL preserve_icc 全部 exit 0 succeeded。
+- [ ] 未做：JXL 输入的 EXIF/XMP 搬运（仍要求 metadata=strip，既有策略）；AVIF/HEIC 交互预览自动化；真实桌面点击；jpegli 性能基准。
+
+## v48 jpegli 懒加载编码器、设置记忆与依赖状态（2026-12-23，已随 v48 发布）
+
+- [x] 本地编译 jpegli 0.12.0（google/jpegli + vendored submodules）为 `third_party/jpegli-0.12.0/bin/jpegli.dll` + 自写 C ABI 桥（RGB8→JPEG、quality、mem_dest）；写入 `dependencies.lock.json`、`packaging`、`THIRD_PARTY_NOTICES.md`、`SOURCE-OFFER.md`。
+- [x] 新增 `EncoderConfig::Jpegli{quality,background}`（serde `jpegli`、jpg、schema 4）、桌面 `JPEG · jpegli` 输出格式、预览白名单、示例 `examples/jpegli-photo.json`。
+- [x] 适配器懒加载 `LazyJpegli`（OnceLock 缓存成功/失败；默认相对程序根 `jpegli-0.12.0/bin/jpegli.dll`；`IMAG2_JPEGLI_DLL`/配置/`--jpegli-library` 权威），仅 jpegli 预检/执行或 doctor/deps 探测时加载，启动/普通 JPEG 不加载。
+- [x] libvips 管线 `save_jpegli`：colourspace→sRGB、alpha flatten 到背景、RGB8、桥编码；lossy 验证、内存估算 8B/px+32MiB、元数据/ICC 策略、JPEG APP 限制、`export.rs` jpegsave 映射；硬件 jpeg 后端当前拒绝 jpegli（用 auto/vips）。
+- [x] 设置写入程序同目录 `imag2-settings.json`（资源调度 6 项与依赖代理/离线，字段 clamp、原子写、启动恢复、`--backend-threads` 显式覆盖）；工作流预设仍只存管线字段，未把设置塞进预设。
+- [x] 依赖管理/关于：`dependencies::check` 增加必需 jpegli 项；设置页依赖块按实时报告动态显示，齐全时绿色“运行库齐全”、缺必需才列名；About 进入触发探测。
+- [x] `cargo fmt --all --check`、离线 Clippy `-D warnings`、全工作区含 ignored 串行测试 exit 0（0 failed/0 ignored）、`python -B scripts/test_package_release.py` 5 tests OK、CLI validate 示例。
+- [x] High 上下文编译候选 release（未签名未打包未发布）：`imag2.exe` 9,198,592 B SHA-256 `1ba689cdaa8c4532cac797252bbd352b79b56c9e9a67e1db8f1d4c3fa01cbd9e`；`imag2-desktop.exe` 31,922,176 B `faad5acb5a6853dafdf16939be390347e59393dc05b488a333729f510d8515ae`；CLI doctor/deps/run jpegli 实测通过（见 HANDOFF）。
+- [ ] 未做：真实桌面窗口点击验证设置自动保存/依赖卡片；jpegli vs libjpeg-turbo 画质/体积/速度基准；16-bit/CMYK/PreserveIcc 实图验证（intel/nvidia 硬件解码→jpegli 已在 v48.1 补全）。
+
+## v47 默认每任务4内部线程、签名打包与 GitHub 发布（2026-12-18，已发布，v48 前的版本）
 
 - [x] 按用户要求把库/CLI/桌面每任务默认 `backend_threads` 固定为4，取消按 CPU/文件worker自动分摊并删除 `recommended_threads`；文件worker默认仍2，`--workers 6` 不传内部线程时为6×4，CLI/桌面显式 `--backend-threads` 仍1..64。同步延迟示例、帮助与文档；未改质量、内存估算和预算默认。
 - [x] 统一 libvips 进程级固定线程与测试夹具（此前硬编码2在默认改4后触发线程不匹配）；新增 CLI 默认/`--workers 6` 单测并更新桌面、lazy startup 断言。

@@ -281,6 +281,13 @@ pub enum EncoderConfig {
         quality: u8,
         background: [u8; 3],
     },
+    /// JPEG written by the lazily loaded jpegli encoder. Decoding, pixel
+    /// operations and verification stay on libvips; quality uses the usual
+    /// JPEG 1–100 scale and alpha is flattened onto `background`.
+    Jpegli {
+        quality: u8,
+        background: [u8; 3],
+    },
     Png {
         compression: PngCompression,
     },
@@ -391,7 +398,7 @@ impl EncoderConfig {
     pub fn extension(&self) -> &'static str {
         match self {
             Self::Vips { name, .. } => vips::find(name).map_or("invalid", |s| &s.extension),
-            Self::Jpeg { .. } | Self::JxlToJpeg => "jpg",
+            Self::Jpeg { .. } | Self::Jpegli { .. } | Self::JxlToJpeg => "jpg",
             Self::Png { .. } => "png",
             Self::WebpLossless => "webp",
             Self::Tiff => "tiff",
@@ -414,6 +421,7 @@ impl EncoderConfig {
         match self {
             Self::Vips { name, args } => return vips::validate(name, args, true),
             Self::Jpeg { quality, .. }
+            | Self::Jpegli { quality, .. }
             | Self::Avif { quality, .. }
             | Self::Heic { quality, .. }
             | Self::Jxl { quality, .. }
@@ -595,6 +603,7 @@ impl ImageJob {
                     let jpeg_outputs = matches!(
                         self.export.encoder,
                         EncoderConfig::Jpeg { .. }
+                            | EncoderConfig::Jpegli { .. }
                             | EncoderConfig::Png { .. }
                             | EncoderConfig::Tiff
                             | EncoderConfig::WebpLossless

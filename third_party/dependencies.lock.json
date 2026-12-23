@@ -51,6 +51,27 @@
       "loading": "Lazy System32 dispatcher, Intel D3D11 API 2.x hardware implementation only"
     },
     {
+      "name": "jpegli",
+      "version": "0.12.0",
+      "release": "https://github.com/google/jpegli/commit/c7d342c25d3587ac0110c915989ad94f414b6c8d",
+      "license": "BSD-3-Clause",
+      "built_from_source": true,
+      "binary": {
+        "runtime": "jpegli-0.12.0/bin/jpegli.dll",
+        "sha256": "eb5c8a23674607f42db9adedd3362f5e44e8b00aa3aa206e505b40be1f52b10f",
+        "sha256_origin": "locally computed from the MSVC x64 Release build",
+        "build_script": "jpegli-bridge"
+      },
+      "source": {
+        "extracted": "sources/jpegli",
+        "highway": "sources/jpegli/third_party/highway (commit 271a9a0ed9de1232d9117f1572c3fe28f8542ec1)",
+        "libjpeg-turbo": "sources/jpegli/third_party/libjpeg-turbo (commit 8ecba3647edb6dd940463fedf38ca33a8e2a73d1)",
+        "lcms": "sources/jpegli/third_party/lcms (commit 5176347635785e53ee5cee92328f76fda766ecc6)",
+        "bridge": "jpegli-bridge/imag2_jpegli.cpp"
+      },
+      "loading": "LazyJpegli OnceLock on first JPEG (jpegli) encode preflight or explicit doctor probe; cached success/failure and retained Library handle. No load at registration or for other encoders."
+    },
+    {
       "name": "libjxl",
       "version": "0.13.0",
       "release": "https://github.com/libjxl/libjxl/releases/tag/v0.13.0",

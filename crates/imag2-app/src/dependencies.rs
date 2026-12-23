@@ -180,6 +180,33 @@ pub fn check(config: &AdapterConfig) -> DependencyReport {
             detail: format!("不可用：{}", brief(&error.to_string())),
         }),
     }
+    {
+        // The jpegli bridge ships inside imag2's own third_party tree (no
+        // download). The probe is explicit: dependency checks are allowed to
+        // load it; registration and ordinary JPEG jobs never do.
+        let jpegli = imag2_adapters::LazyJpegli::new(config.jpegli_library.as_deref());
+        let status = jpegli.probe_component();
+        let path = jpegli.library_path().map(Path::to_path_buf);
+        items.push(DependencyStatus {
+            name: "jpegli".into(),
+            version: status.version.unwrap_or_default(),
+            installed: path.as_deref().is_some_and(under_runtime),
+            path,
+            available: status.available,
+            installable: false,
+            required: true,
+            detail: if status.available {
+                "JPEG 编码（jpegli 0.12.0，RGB8 → JPEG；随程序附带，首次 jpegli 编码时懒加载）".into()
+            } else if config.jpegli_library.is_some() || std::env::var_os("IMAG2_JPEGLI_DLL").is_some() {
+                format!("不可用：{}", brief(&status.detail))
+            } else {
+                format!(
+                    "不可用：{}；随程序附带 third_party/jpegli-0.12.0/bin/jpegli.dll，请重新解压完整包",
+                    brief(&status.detail)
+                )
+            },
+        });
+    }
     items.push(match hardware::probe_heif() {
         Ok(path) => DependencyStatus {
             name: "heif-verify".into(),
@@ -258,6 +285,9 @@ pub fn check(config: &AdapterConfig) -> DependencyReport {
                 config.vips_library.is_some() || std::env::var_os("IMAG2_VIPS_DLL").is_some()
             }
             "libjxl" => config.jxl_library.is_some() || std::env::var_os("IMAG2_JXL_DLL").is_some(),
+            "jpegli" => {
+                config.jpegli_library.is_some() || std::env::var_os("IMAG2_JPEGLI_DLL").is_some()
+            }
             "ffmpeg" => std::env::var_os("IMAG2_FFMPEG").is_some(),
             _ => false,
         };
@@ -788,6 +818,7 @@ mod tests {
         let report = check(&AdapterConfig {
             vips_library: Some("missing-vips.dll".into()),
             jxl_library: Some("missing-jxl.dll".into()),
+            jpegli_library: None,
             backend_threads: 2,
         });
         let vips = report.item("libvips").unwrap();

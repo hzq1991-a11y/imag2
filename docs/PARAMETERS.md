@@ -50,6 +50,7 @@ v3 的 `operation` 新增 `type=vips`，`encoder` 新增 `format=vips`。两者�
 | 格式 | 参数 | 校验 |
 | --- | --- | --- |
 | `jpeg` | `quality` 1..100，`background` RGB | 范围；透明用显式背景合成 |
+| `jpegli`（v48） | `quality` 1..100，`background` RGB | 与 `jpeg` 相同；图先归一化为不透明 sRGB U8 RGB8，再交给懒加载的 jpegli 0.12.0 桥编码；输出仍经 libvips `jpegload` 全解码、元数据与 ICC 校验 |
 | `png` | `compression`=`fast`/`default`/`best` | 枚举 |
 | `webp_lossless` | — | — |
 | `tiff` | — | 单页输出 |
@@ -61,6 +62,8 @@ v3 的 `operation` 新增 `type=vips`，`encoder` 新增 `format=vips`。两者�
 | `heic` | `quality` `bit_depth` `chroma` `speed`，可选 `quantization` | NVIDIA/Intel 单图 HEVC，quality 1..100，8/10-bit `cs420` 或 `cs420_hq`，`quantization` 见 §9 |
 
 输出扩展名由编码器决定，命名模板用 `{ext}` 引用。严格 JPEG 重构拒绝像素操作与非恒等元数据和色彩策略。普通 `jxl` 编码只接受 `metadata=strip`，输入可为 8-bit Gray、GrayAlpha、RGB、RGBA。JXL 编码准入按图中峰值像素数 × 104 B + 4 倍源文件大小 + 192 MiB 估算，`preserve_icc` 和 `convert_srgb` 另加 64 MiB（`tag_srgb` 在 JXL 中被拒绝）。实测 145 张 5120×2880 原图转无损 JXL，单张最高估算 1834 MiB。`--memory-mb 2048` 可逐张运行，默认 4096 MiB 可并发两张。
+
+jpegli 库 lazy 加载：DLL 路径可由 CLI/桌面 `--jpegli-library PATH` 或环境变量 `IMAG2_JPEGLI_DLL` 显式指定，否则在运行库根目录（程序旁 `third_party/`、`%LOCALAPPDATA%\imag2\runtime` 等）查找 `jpegli-0.12.0/bin/jpegli.dll`。启动与普通 JPEG 任务不加载它，仅 jpegli 编码预检/执行或显式 doctor 探测时加载并校验桥 ABI；成功与失败都会缓存。jpegli 输出要求不透明 RGB8，灰度/CMYK 等会先尝试经 libvips `colourspace` 转 sRGB；`preserve_icc` 下灰度 ICC 会被拒绝（改用 `convert_srgb`）。内存估算在 libvips 基础上另加 8 B/像素 + 32 MiB；`intel`/`nvidia` 硬件后端目前不接受 jpegli 输出，请用 `backend=auto` 或 `vips`。
 
 ### JXL 重构的两层并发（v45）
 

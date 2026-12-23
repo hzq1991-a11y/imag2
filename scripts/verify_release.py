@@ -44,11 +44,23 @@ def main():
         return json.loads((root / f'{label}.json').read_text(encoding='utf-8'))
 
     doctor = run('doctor', ['doctor'])
+    dependencies = run('deps', ['deps'])
+    missing_required = [item['name'] for item in dependencies['items'] if item.get('required') and not item.get('available')]
+    assert not missing_required and not dependencies.get('message'), (missing_required, dependencies.get('message'))
+    jpegli_item = next(item for item in dependencies['items'] if item['name'] == 'jpegli')
+    assert jpegli_item['available'] and jpegli_item['version'] == '0.12.0', jpegli_item
     source = root / 'input.png'
     Image.new('RGBA', (512, 320), (40, 100, 180, 128)).save(source)
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     software = run('software', ['run', '--workflow', package / 'examples/srgb-png.json', source, '--output', root / 'png'])
     assert software['summary']['succeeded'] == 1
+    jpegli = run('jpegli', ['run', '--workflow', package / 'examples/jpegli-photo.json', source, '--output', root / 'jpegli'])
+    assert jpegli['summary']['succeeded'] == 1, jpegli
+    jpegli_output = Path(jpegli['jobs'][0]['output'])
+    assert jpegli_output.is_file() and jpegli_output.suffix.lower() == '.jpg'
+    with Image.open(jpegli_output) as image:
+        assert image.format == 'JPEG' and image.mode == 'RGB' and image.size == (512, 320)
+        image.load()
     rows = []
     for vendor in ('nvidia', 'intel'):
         workflow = json.loads((package / f'examples/{vendor}-heic.json').read_text(encoding='utf-8'))
@@ -76,7 +88,7 @@ def main():
             if process.poll() is None:
                 process.terminate()
             process.wait(timeout=15)
-    result = {'archive': str(archive), 'bytes': archive.stat().st_size, 'entries': len(names), 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'software_succeeded': 1, 'hardware': rows, 'desktop_alive_after_seconds': 5, 'doctor': doctor}
+    result = {'archive': str(archive), 'bytes': archive.stat().st_size, 'entries': len(names), 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'software_succeeded': 1, 'jpegli_succeeded': 1, 'jpegli_available': jpegli_item['available'], 'dependencies_message': dependencies.get('message'), 'hardware': rows, 'desktop_alive_after_seconds': 5, 'doctor': doctor}
     (root / 'verification.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(json.dumps({k: result[k] for k in ('bytes', 'entries', 'sha256', 'software_succeeded', 'desktop_alive_after_seconds')}), flush=True)
 

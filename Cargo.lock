@@ -3219,7 +3219,9 @@ dependencies = [
  "imag2-core",
  "imag2-engine",
  "image",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

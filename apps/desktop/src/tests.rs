@@ -230,6 +230,8 @@ fn command_line_preserves_unicode_paths_and_options() {
         "--no-recursive",
         "--jxl-library",
         "C:\\codecs\\jxl.dll",
+        "--jpegli-library",
+        "C:\\codecs\\jpegli.dll",
         "照片 甲.jpg",
         "相册",
     ]))
@@ -250,6 +252,10 @@ fn command_line_preserves_unicode_paths_and_options() {
     assert_eq!(
         options.adapters.jxl_library,
         Some(PathBuf::from("C:\\codecs\\jxl.dll"))
+    );
+    assert_eq!(
+        options.adapters.jpegli_library,
+        Some(PathBuf::from("C:\\codecs\\jpegli.dll"))
     );
 }
 

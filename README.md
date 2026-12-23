@@ -2,7 +2,9 @@
 
 **流程优先的 Windows x64 原生批量图像工作站**：Rust 核心、GPUI 桌面与命令行共用同一套工作流引擎。把硬件编解码、无损归档、逐字节重构和完整 libvips 参数放进同一个可预览、可预检、可批量恢复的图形界面。
 
-当前版本 **v47**：[下载 v47 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v47) · [完整文档](docs/) · [许可证](COPYING)
+当前版本 **v48**：[下载 v48 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v48) · [完整文档](docs/) · [许可证](COPYING)
+
+**v48 已发布 · jpegli 懒加载编码、设置记忆与依赖状态**：新增 **JPEG · jpegli** 输出格式与 `jpegli` 工作流编码器（`quality` 1..100、`background` RGB，与 JPEG 同表单、同一套元数据与 ICC 策略）。随包附带自建 jpegli 0.12.0 运行库，由 `LazyJpegli` 懒加载并校验桥 ABI：启动与普通 JPEG 任务不加载，只有 jpegli 编码预检/执行或显式 `doctor`/`deps` 探测才加载，成功/失败结果缓存；支持 `--jpegli-library` 与 `IMAG2_JPEGLI_DLL`。libvips 先归一化为不透明 sRGB U8，编码后仍独立重新打开并完整解码校验；已接入 JXL 输入、AVIF/HEIC 硬件解码后的软件导出与预览（预览不探测 jpegli），并修复 APP2 `ICC_PROFILE` 分段嵌入、保留与转换策略。桌面设置（文件并发、内部线程、内存预算、像素/输入/文件数上限、下载代理与离线开关）改动后原子写入程序同目录 `imag2-settings.json`，重启沿用（显式 `--backend-threads` 优先）；工作流预设仍只保存管线字段。设置页「依赖管理」与「关于」使用同一份检测结果，必需运行库齐全时显示绿色「运行库齐全」而不再固定提示缺失。已在本机签名并独立验包（含 `deps`、jpegli、软件/硬件/桌面启动）。[下载 Windows x64 便携包](https://github.com/hzq1991-a11y/imag2/releases/download/v48/imag2-v48-windows-x64.zip)，SHA-256 `ad199fde864a7237e79cca93d26cd95c99c52fcb2ba1df48eba40331f03fde26`；为项目本地自签名（非公共 CA），详见 [v48 Release](https://github.com/hzq1991-a11y/imag2/releases/tag/v48)、[交接](HANDOFF.md)顶部与[参数](docs/PARAMETERS.md)。
 
 ## 核心优势
 

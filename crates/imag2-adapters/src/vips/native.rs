@@ -327,6 +327,12 @@ impl VipsBackend {
                 saver_operation(name)
             }
             EncoderConfig::Jpeg { .. } => "jpegsave",
+            EncoderConfig::Jpegli { .. } => {
+                // A libvips graph ending in jpegli uses jpegload only for the
+                // independent read-back; the bridge still performs encoding.
+                self.jpegli.loaded()?;
+                "jpegsave"
+            }
             EncoderConfig::Png { .. } => "pngsave",
             EncoderConfig::WebpLossless => "webpsave",
             EncoderConfig::Tiff => "tiffsave",

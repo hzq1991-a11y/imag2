@@ -12,7 +12,11 @@ imag2-adapters.workspace = true
 gpui-kit = "=0.9.1"
 async-channel = "2.5.0"
 image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"

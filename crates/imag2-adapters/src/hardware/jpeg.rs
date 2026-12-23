@@ -389,6 +389,7 @@ impl JpegBackend {
         if !matches!(
             job.export.encoder,
             EncoderConfig::Jpeg { .. }
+                | EncoderConfig::Jpegli { .. }
                 | EncoderConfig::Png { .. }
                 | EncoderConfig::WebpLossless
                 | EncoderConfig::Tiff
@@ -396,7 +397,7 @@ impl JpegBackend {
                 | EncoderConfig::Vips { .. }
         ) {
             return Err(unsupported(format!(
-                "{} JPEG exports JPEG, PNG, WebP lossless, TIFF, JXL or libvips savers",
+                "{} JPEG exports JPEG, PNG, WebP lossless, TIFF, JXL, jpegli or libvips savers",
                 self.vendor.name()
             )));
         }

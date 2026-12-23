@@ -110,6 +110,12 @@ fn migrate_legacy(mut workflow: Workflow) -> Result<Workflow> {
                             .into(),
                     ));
                 }
+                EncoderConfig::Jpegli { .. } if workflow.schema_version >= 4 => {}
+                EncoderConfig::Jpegli { .. } => {
+                    return Err(Error::Invalid(
+                        "encoder format jpegli requires workflow schema version 4".into(),
+                    ));
+                }
             }
         }
     }

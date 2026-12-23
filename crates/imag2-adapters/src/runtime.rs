@@ -8,6 +8,7 @@ use std::{
 pub const VIPS: &str = "libvips-all-8.19.0/vips-dev-8.19/bin/libvips-42.dll";
 pub const JXL: &str = "libjxl-0.13.0/x64-windows/bin/jxl.dll";
 pub const HEIF: &str = "heif-verify/bin/heif.dll";
+pub const JPEGLI: &str = "jpegli-0.12.0/bin/jpegli.dll";
 
 pub fn user_root() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA")

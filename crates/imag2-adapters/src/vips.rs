@@ -151,19 +151,22 @@ pub struct VipsBackend {
     // A codec-only handle avoids a cycle with the JXL pixel backend. Keep it
     // per configuration: the process-wide Vips runtime can serve many clients.
     archive_jxl: Arc<crate::LazyJxlBackend>,
+    // Same deferred contract for the optional jpegli encoder library.
+    jpegli: Arc<crate::LazyJpegli>,
 }
 
 impl VipsBackend {
     /// Explicit path and IMAG2_VIPS_DLL are authoritative. Otherwise inspect
     /// the managed runtime roots, VIPSHOME and the system installation.
     pub fn load(path: Option<&Path>, threads: usize) -> Result<Self> {
-        Self::load_with_archive_jxl(path, threads, None)
+        Self::load_with_archive_jxl(path, threads, None, None)
     }
 
     pub(crate) fn load_with_archive_jxl(
         path: Option<&Path>,
         threads: usize,
         jxl: Option<&Path>,
+        jpegli: Option<&Path>,
     ) -> Result<Self> {
         if !(1..=64).contains(&threads) {
             return Err(Error::Invalid("libvips threads must be 1..64".into()));
@@ -171,6 +174,7 @@ impl VipsBackend {
         let backend = |api| Self {
             api,
             archive_jxl: Arc::new(crate::LazyJxlBackend::new(jxl)),
+            jpegli: Arc::new(crate::LazyJpegli::new(jpegli)),
         };
         let explicit = path
             .map(imag2_core::native_path)
@@ -267,6 +271,16 @@ impl VipsBackend {
         &self.api.origin
     }
 
+    /// Inspect cached jpegli state without loading the optional library.
+    pub fn jpegli_status(&self) -> ComponentStatus {
+        self.jpegli.status()
+    }
+
+    /// Explicit diagnostic discovery of the lazy jpegli bridge.
+    pub fn probe_jpegli_component(&self) -> ComponentStatus {
+        self.jpegli.probe_component()
+    }
+
     pub fn icc_status(&self) -> ComponentStatus {
         let capability = self.require_icc();
         ComponentStatus {
@@ -360,6 +374,12 @@ impl VipsBackend {
         }
         let (suffix, saver) = match &job.export.encoder {
             EncoderConfig::Jpeg { .. } => (".jpg", "jpegsave"),
+            EncoderConfig::Jpegli { .. } => {
+                // Verify the bridge and its ABI before admitting the job; the
+                // DLL is not touched by any other encoder or at startup.
+                self.jpegli.loaded()?;
+                (".jpg", "jpegsave")
+            }
             EncoderConfig::Png { .. } => (".png", "pngsave"),
             EncoderConfig::WebpLossless => (".webp", "webpsave"),
             EncoderConfig::Tiff => (".tiff", "tiffsave"),
@@ -484,6 +504,7 @@ impl VipsBackend {
         if job.export.color == ColorPolicy::PreserveIcc
             && profile.get(16..20) == Some(b"GRAY")
             && (matches!(job.export.encoder, EncoderConfig::WebpLossless)
+                || matches!(job.export.encoder, EncoderConfig::Jpegli { .. })
                 || matches!(&job.export.encoder, EncoderConfig::Vips {name,..} if name == "webpsave" || (name == "jpegsave" && info.has_alpha))
                 || (matches!(job.export.encoder, EncoderConfig::Jpeg { .. }) && info.has_alpha))
         {
@@ -978,11 +999,20 @@ impl VipsBackend {
         image: &Image<'_>,
         path: &Path,
         encoder: &EncoderConfig,
-        keep_icc: bool,
+        icc: Option<&[u8]>,
+        limits: &SchedulerConfig,
+        cancel: &CancellationToken,
     ) -> Result<()> {
+        if let EncoderConfig::Jpegli {
+            quality,
+            background,
+        } = encoder
+        {
+            return self.save_jpegli(image, path, *quality, *background, icc, limits, cancel);
+        }
         let filename = path_cstring(path)?;
         // VipsForeignKeep::ICC = 1 << 3; all other metadata stays stripped.
-        let keep: c_int = if keep_icc { 1 << 3 } else { 0 };
+        let keep: c_int = if icc.is_some() { 1 << 3 } else { 0 };
         self.api.clear_error();
         let result = unsafe {
             match encoder {
@@ -1071,6 +1101,153 @@ impl VipsBackend {
         }
         Ok(())
     }
+
+    /// jpegli has no libvips saver. Materialize the planned graph as opaque
+    /// 8-bit sRGB, hand RGB8 to the lazily loaded bridge, and let the normal
+    /// save pathway write metadata and fully verify the encoded file.
+    #[allow(clippy::too_many_arguments)]
+    fn save_jpegli(
+        &self,
+        image: &Image<'_>,
+        path: &Path,
+        quality: u8,
+        background: [u8; 3],
+        icc: Option<&[u8]>,
+        limits: &SchedulerConfig,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        cancel.check()?;
+        let codec = self.jpegli.loaded()?;
+        let color;
+        let flattened;
+        let source = {
+            let mut out = ptr::null_mut();
+            let result = unsafe { (self.api.colourspace)(image.raw(), &mut out, SRGB, END) };
+            color = self.api.output(result, out, "jpegli RGB conversion")?;
+            if color.alpha() {
+                let values = background.map(f64::from);
+                let array = unsafe { (self.api.array_double)(values.as_ptr(), 3) };
+                let array = Area::new(&self.api, array)?;
+                let mut out = ptr::null_mut();
+                let result = unsafe {
+                    (self.api.flatten)(
+                        color.raw(),
+                        &mut out,
+                        c"background".as_ptr(),
+                        array.0.as_ptr(),
+                        END,
+                    )
+                };
+                flattened = self.api.output(result, out, "jpegli alpha background")?;
+                &flattened
+            } else {
+                &color
+            }
+        };
+        let pixels = self.materialize_pixels(source, None, limits, cancel)?;
+        let buffer = match pixels {
+            image::DynamicImage::ImageRgb8(buffer) => buffer,
+            other => other.to_rgb8(),
+        };
+        cancel.check()?;
+        let mut bytes =
+            codec.encode_rgb8(buffer.as_raw(), buffer.width(), buffer.height(), quality)?;
+        if let Some(profile) = icc {
+            embed_jpeg_icc(&mut bytes, profile)?;
+        }
+        cancel.check()?;
+        std::fs::write(path, &bytes)?;
+        Ok(())
+    }
+}
+
+/// Insert the ICC profile as JPEG APP2 (`ICC_PROFILE\0`) segments directly
+/// after SOI. jpegli writes a bare entropy stream without a libvips saver so
+/// the application must carry the planned profile into the final container.
+fn embed_jpeg_icc(jpeg: &mut Vec<u8>, profile: &[u8]) -> Result<()> {
+    if profile.is_empty() || jpeg.len() < 2 || jpeg[..2] != [0xff, 0xd8] {
+        return Err(Error::coded(
+            ErrorKind::ProcessingFailed,
+            "jpegli ICC embedding requires a non-empty profile and a JPEG SOI",
+        ));
+    }
+    // APP2 length includes its own two length bytes and the 14-byte payload
+    // header (signature, sequence, segment count).
+    const MAX_CHUNK: usize = u16::MAX as usize - 2 - 14;
+    let segments = profile.len().div_ceil(MAX_CHUNK);
+    let total = u8::try_from(segments).map_err(|_| {
+        Error::coded(
+            ErrorKind::InvalidRequest,
+            "ICC profile needs more than 255 JPEG APP2 segments",
+        )
+    })?;
+    let mut output = Vec::with_capacity(jpeg.len() + profile.len() + segments * 18);
+    output.extend_from_slice(&jpeg[..2]);
+    for (index, chunk) in profile.chunks(MAX_CHUNK).enumerate() {
+        let length = u16::try_from(chunk.len() + 16).map_err(|_| {
+            Error::coded(
+                ErrorKind::InvalidRequest,
+                "JPEG APP2 segment length overflow",
+            )
+        })?;
+        output.extend_from_slice(&[0xff, 0xe2]);
+        output.extend_from_slice(&length.to_be_bytes());
+        output.extend_from_slice(b"ICC_PROFILE\0");
+        output.push(index as u8 + 1);
+        output.push(total);
+        output.extend_from_slice(chunk);
+    }
+    output.extend_from_slice(&jpeg[2..]);
+    *jpeg = output;
+    Ok(())
+}
+
+#[cfg(test)]
+mod icc_embedding_tests {
+    use super::embed_jpeg_icc;
+    use imag2_core::{ErrorKind, SchedulerConfig};
+
+    /// Smallest profile accepted by the independent ICC validator.
+    fn profile(size: usize) -> Vec<u8> {
+        assert!(size >= 144 && size.is_multiple_of(4));
+        let mut bytes = vec![0_u8; size];
+        bytes[..4].copy_from_slice(&(size as u32).to_be_bytes());
+        bytes[8] = 4;
+        bytes[12..16].copy_from_slice(b"mntr");
+        bytes[16..20].copy_from_slice(b"RGB ");
+        bytes[36..40].copy_from_slice(b"acsp");
+        bytes[128..132].copy_from_slice(&1_u32.to_be_bytes());
+        bytes[132..136].copy_from_slice(b"desc");
+        bytes[136..140].copy_from_slice(&144_u32.to_be_bytes());
+        bytes[140..144].copy_from_slice(&((size - 144) as u32).to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn jpegli_icc_segments_roundtrip_single_and_multi_segment_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        for size in [512_usize, 70_000] {
+            let profile = profile(size);
+            let mut jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+            embed_jpeg_icc(&mut jpeg, &profile).unwrap();
+            let path = directory.path().join(format!("icc-{size}.jpg"));
+            std::fs::write(&path, &jpeg).unwrap();
+            let actual = crate::icc::read_profile(&path, &SchedulerConfig::default())
+                .unwrap()
+                .expect("embedded ICC must be readable");
+            assert_eq!(actual, profile);
+        }
+    }
+
+    #[test]
+    fn jpegli_icc_embedding_rejects_missing_soi_and_empty_profile() {
+        let mut jpeg = vec![0xff, 0xd9];
+        let error = embed_jpeg_icc(&mut jpeg, &profile(512)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ProcessingFailed);
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+        assert!(embed_jpeg_icc(&mut jpeg, &[]).is_err());
+        assert_eq!(jpeg, [0xff, 0xd8, 0xff, 0xd9]);
+    }
 }
 
 impl ProcessingBackend for VipsBackend {
@@ -1133,8 +1310,17 @@ impl ProcessingBackend for VipsBackend {
     }
 
     fn estimate_memory(&self, job: &ImageJob, info: &ImageInfo) -> Result<u64> {
+        // The jpegli bridge receives a fully materialized opaque RGB8 copy
+        // (libvips memory sink, Rust Vec, encoder workspace and JPEG output).
+        let jpegli_extra = if matches!(job.export.encoder, EncoderConfig::Jpegli { .. }) {
+            (u64::from(info.width) * u64::from(info.height))
+                .saturating_mul(8)
+                .saturating_add(32 * MIB)
+        } else {
+            0
+        };
         if native::extended(job) {
-            return native::estimate(job, info, self.api.threads);
+            return Ok(native::estimate(job, info, self.api.threads)?.saturating_add(jpegli_extra));
         }
         let mut width = info.width;
         let mut height = info.height;
@@ -1176,7 +1362,7 @@ impl ProcessingBackend for VipsBackend {
         // reserve two float RGBA planes plus codec/per-thread headroom, even
         // though the actual graph ordinarily evaluates smaller native regions.
         // Source/target/native blob and verification copies are bounded to 16 MiB.
-        largest
+        let estimate = largest
             .checked_mul(32)
             .and_then(|bytes| bytes.checked_add(32 * MIB + self.api.threads as u64 * 4 * MIB))
             .and_then(|bytes| bytes.checked_add(policy::reserve(job)))
@@ -1185,7 +1371,8 @@ impl ProcessingBackend for VipsBackend {
                     ErrorKind::BudgetExceeded,
                     "libvips memory estimate overflow",
                 )
-            })
+            })?;
+        Ok(estimate.saturating_add(jpegli_extra))
     }
 
     fn execute(
@@ -2443,6 +2630,64 @@ mod tests {
             assert!(mean.is_finite() && mean > 0., "{loader}");
         }
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires libvips >=8.19 and the vendored jpegli bridge DLL"]
+    fn jpegli_encodes_rgba_with_background_and_full_readback() {
+        use image::{GenericImageView, ImageReader, Rgba, RgbaImage};
+        let backend = VipsBackend::load(None, SchedulerConfig::default().backend_threads).unwrap();
+        let limits = SchedulerConfig::default();
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("alpha.png");
+        let pixels = RgbaImage::from_fn(64, 48, |x, y| {
+            Rgba([
+                (x * 4) as u8,
+                (y * 5) as u8,
+                ((x + y) * 3) as u8,
+                [0, 64, 128, 255][((x + y) % 4) as usize],
+            ])
+        });
+        pixels.save(&source).unwrap();
+        let output = directory.path().join("jpegli.jpg");
+        let job = native_job(
+            &source,
+            EncoderConfig::Jpegli {
+                quality: 90,
+                background: [241, 227, 213],
+            },
+            vec![],
+        );
+        backend.supports(&job).unwrap();
+        let verification = backend
+            .execute(&job, &output, &limits, &CancellationToken::default())
+            .unwrap();
+        assert_eq!(
+            (verification.width, verification.height),
+            (Some(64), Some(48))
+        );
+        let bytes = fs::read(&output).unwrap();
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "jpegli must write a JPEG SOI");
+        assert_eq!(
+            &bytes[bytes.len() - 2..],
+            &[0xFF, 0xD9],
+            "jpegli must write a complete EOI"
+        );
+        let decoded = ImageReader::open(&output)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!(decoded.dimensions(), (64, 48));
+        // JPEG carries no alpha; transparent pixels must have been composited
+        // over the requested background instead of reaching the encoder as RGBA.
+        assert_eq!(decoded.color(), image::ColorType::Rgb8);
+        let top_left = decoded.to_rgba8().get_pixel(0, 0).0;
+        for (channel, expected) in top_left[..3].iter().zip([241u8, 227, 213]) {
+            let difference = channel.abs_diff(expected);
+            assert!(difference <= 24, "background {channel} vs {expected}");
+        }
     }
 
     #[test]

@@ -17,6 +17,8 @@ struct Cli {
     vips_library: Option<PathBuf>,
     #[arg(long, global = true, env = "IMAG2_JXL_DLL", value_parser = path_parser())]
     jxl_library: Option<PathBuf>,
+    #[arg(long, global = true, env = "IMAG2_JPEGLI_DLL", value_parser = path_parser())]
+    jpegli_library: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -237,6 +239,7 @@ fn run(cli: Cli) -> Result<i32> {
             let config = AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
+                jpegli_library: cli.jpegli_library,
                 backend_threads: SchedulerConfig::default().backend_threads,
             };
             let options = dependencies::InstallOptions {
@@ -286,6 +289,7 @@ fn run(cli: Cli) -> Result<i32> {
             let config = AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
+                jpegli_library: cli.jpegli_library,
                 backend_threads: SchedulerConfig::default().backend_threads,
             };
             if gpu {
@@ -308,6 +312,7 @@ fn run(cli: Cli) -> Result<i32> {
             let service = AppService::new(AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
+                jpegli_library: cli.jpegli_library,
                 backend_threads: batch.backend_threads(),
             });
             return execute(report, |cancel, emit| {
@@ -352,6 +357,7 @@ fn run(cli: Cli) -> Result<i32> {
             let service = AppService::new(AdapterConfig {
                 vips_library: cli.vips_library,
                 jxl_library: cli.jxl_library,
+                jpegli_library: cli.jpegli_library,
                 backend_threads,
             });
             let beside_sources = output.is_none();

@@ -89,7 +89,7 @@ impl Metadata {
             ));
         }
         match (encoder, native) {
-            (EncoderConfig::Jpeg { .. }, _) | (_, "jpegsave") => {
+            (EncoderConfig::Jpeg { .. } | EncoderConfig::Jpegli { .. }, _) | (_, "jpegsave") => {
                 for (value, prefix) in [
                     (&self.exif, 6),
                     (&self.xmp, XMP_JPEG.len()),

@@ -10,6 +10,7 @@ Exact upstream source archives for the primary components:
   * Windows build recipe and its pinned transitive sources: https://github.com/libvips/build-win64-mxe (tag/release corresponding to 8.19.0)
   * SHA-256 of the libvips source archive: `a2eb91459bd12bbe25c5a76e186efb410f56291bec4b8939a40f80228c153464`
 * libjxl 0.13.0: https://github.com/libjxl/libjxl/tree/v0.13.0 and the source archive recorded in `dependencies.lock.json`
+* jpegli 0.12.0: https://github.com/google/jpegli/commit/c7d342c25d3587ac0110c915989ad94f414b6c8d (with the pinned Highway commit 271a9a0ed9de1232d9117f1572c3fe28f8542ec1, libjpeg-turbo commit 8ecba3647edb6dd940463fedf38ca33a8e2a73d1 and Little CMS commit 5176347635785e53ee5cee92328f76fda766ecc6 recorded in `dependencies.lock.json`); the imag2 bridge is `third_party/jpegli-bridge/`
 * little cms 2.20: https://github.com/mm2/Little-CMS/releases/tag/lcms2.20
 * libheif 1.23.7: https://github.com/strukturag/libheif/releases/tag/v1.23.7
 * libde265 1.1.3: https://github.com/strukturag/libde265/releases/tag/v1.1.3

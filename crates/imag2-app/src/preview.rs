@@ -353,6 +353,7 @@ impl PreviewService {
         if !matches!(
             branch.export.encoder,
             EncoderConfig::Jpeg { .. }
+                | EncoderConfig::Jpegli { .. }
                 | EncoderConfig::Png { .. }
                 | EncoderConfig::WebpLossless
                 | EncoderConfig::Tiff

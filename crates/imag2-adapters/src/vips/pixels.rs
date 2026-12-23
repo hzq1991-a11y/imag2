@@ -346,7 +346,7 @@ impl VipsBackend {
         Ok(interpreted)
     }
 
-    fn materialize_pixels(
+    pub(super) fn materialize_pixels(
         &self,
         graph: &Image<'_>,
         profile: Option<&[u8]>,
@@ -501,14 +501,19 @@ impl VipsBackend {
         cancel: &CancellationToken,
     ) -> Result<Verification> {
         let expected = graph.dimensions()?;
-        let lossless = !matches!(&job.export.encoder, EncoderConfig::Jpeg { .. });
+        let lossless = !matches!(
+            &job.export.encoder,
+            EncoderConfig::Jpeg { .. } | EncoderConfig::Jpegli { .. }
+        );
         cancel.check()?;
         let progress = ProgressGuard::new(graph, cancel)?;
         let saved = self.save(
             graph,
             temporary_output,
             &job.export.encoder,
-            target_profile.is_some(),
+            target_profile,
+            limits,
+            cancel,
         );
         drop(progress);
         cancel.check()?;

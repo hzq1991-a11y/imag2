@@ -281,6 +281,7 @@ impl Gpu {
             }
             | EncoderConfig::Png { .. }
             | EncoderConfig::Jpeg { .. }
+            | EncoderConfig::Jpegli { .. }
             | EncoderConfig::Tiff
             | EncoderConfig::WebpLossless
             | EncoderConfig::Jxl { .. }
@@ -288,7 +289,7 @@ impl Gpu {
             _ => {
                 return Err(Error::coded(
                     ErrorKind::UnsupportedFormat,
-                    "hardware encoding requires AVIF/HEIC 8/10-bit cs420 or cs420_hq; software decode targets JPEG/PNG/WebP/TIFF/JXL or libvips savers",
+                    "hardware AVIF/HEIC encoding requires 8/10-bit cs420 or cs420_hq; software export targets JPEG/jpegli/PNG/WebP/TIFF/JXL or libvips savers",
                 ));
             }
         }

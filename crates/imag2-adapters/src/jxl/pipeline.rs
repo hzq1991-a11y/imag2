@@ -77,13 +77,14 @@ pub(super) fn check_pixel_job(job: &ImageJob) -> Result<()> {
         job.export.encoder,
         EncoderConfig::Jxl { .. }
             | EncoderConfig::Jpeg { .. }
+            | EncoderConfig::Jpegli { .. }
             | EncoderConfig::Png { .. }
             | EncoderConfig::WebpLossless
             | EncoderConfig::Tiff
             | EncoderConfig::Vips { .. }
     ) {
         return Err(unsupported(
-            "JXL pixels require a JXL, JPEG, PNG, WebP, TIFF or native libvips encoder",
+            "JXL pixels require a JXL, JPEG, jpegli, PNG, WebP, TIFF or native libvips encoder",
         ));
     }
     if job.export.metadata != MetadataPolicy::Strip {
@@ -223,10 +224,10 @@ impl JxlBackend {
         // Calibrated against 2048×1152 and 5120×2880 lossless round trips, whose
         // peak RSS was 448 MB and 1.63 GB: about 104 bytes per output pixel plus
         // 192 MiB of fixed runtime state.
-        let per_pixel = if matches!(job.export.encoder, EncoderConfig::Jxl { .. }) {
-            104
-        } else {
-            48
+        let (per_pixel, fixed_extra) = match job.export.encoder {
+            EncoderConfig::Jxl { .. } => (104, 0),
+            EncoderConfig::Jpegli { .. } => (56, 32 * MIB),
+            _ => (48, 0),
         };
         peak.checked_mul(per_pixel)
             .and_then(|size| {
@@ -234,7 +235,7 @@ impl JxlBackend {
                     .checked_mul(4)
                     .and_then(|input| size.checked_add(input))
             })
-            .and_then(|size| size.checked_add(192 * MIB))
+            .and_then(|size| size.checked_add(192 * MIB + fixed_extra))
             .and_then(|size| {
                 size.checked_add(if job.export.color == ColorPolicy::Unmanaged {
                     0
@@ -393,7 +394,14 @@ impl JxlBackend {
         limits.validate()?;
         cancel.check()?;
         check_pixel_job(job)?;
-        let display_job = crate::preview::display_job(job, maximum_edge);
+        let mut display_job = crate::preview::display_job(job, maximum_edge);
+        // Display never writes the target container. Do not resolve the lazy
+        // jpegli bridge (or require it to be installed) for a JPEG preview.
+        if matches!(display_job.export.encoder, EncoderConfig::Jpegli { .. }) {
+            display_job.export.encoder = EncoderConfig::Png {
+                compression: PngCompression::Fast,
+            };
+        }
         let (backend, display) = self.processor_job(&display_job)?;
         if !jxl_source(&job.source) {
             return backend.preview_pixels(&display, maximum_edge, limits, cancel);

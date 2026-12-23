@@ -3,6 +3,7 @@ pub mod dng;
 mod exif;
 pub mod hardware;
 pub mod icc;
+pub mod jpegli;
 pub mod jxl;
 pub mod lazy;
 mod metadata;
@@ -12,6 +13,7 @@ pub mod runtime;
 pub mod vips;
 
 use imag2_core::*;
+pub use jpegli::LazyJpegli;
 pub use jxl::JxlBackend;
 pub use lazy::LazyJxlBackend;
 pub use raster::RasterBackend;
@@ -25,6 +27,7 @@ pub use vips::VipsBackend;
 pub struct AdapterConfig {
     pub vips_library: Option<PathBuf>,
     pub jxl_library: Option<PathBuf>,
+    pub jpegli_library: Option<PathBuf>,
     pub backend_threads: usize,
 }
 
@@ -33,6 +36,7 @@ impl Default for AdapterConfig {
         Self {
             vips_library: None,
             jxl_library: None,
+            jpegli_library: None,
             backend_threads: SchedulerConfig::default().backend_threads,
         }
     }
@@ -73,6 +77,7 @@ fn discover_options(
         config.vips_library.as_deref(),
         config.backend_threads.max(1),
         config.jxl_library.as_deref(),
+        config.jpegli_library.as_deref(),
     ) {
         Ok(backend) => {
             components.push(ComponentStatus {
@@ -82,6 +87,11 @@ fn discover_options(
                 detail: backend.diagnostics(),
             });
             let status = backend.icc_status();
+            components.push(if probe_jxl {
+                backend.probe_jpegli_component()
+            } else {
+                backend.jpegli_status()
+            });
             pixels = Some(backend.clone());
             backends.push(Arc::new(backend));
             status

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VIPS = 'third_party/libvips-all-8.19.0/vips-dev-8.19'
 JXL = 'third_party/libjxl-0.13.0/x64-windows'
 HEIF = 'third_party/heif-verify'
+JPEGLI = 'third_party/jpegli-0.12.0'
 LOCK = 'third_party/dependencies.lock.json'
 
 # Freeze the accepted bin/ inventories. A glob would silently allow missing
@@ -32,6 +33,8 @@ RUNTIMES = {
     # The standalone JXL API and thread runner don't use the cjxl/djxl file codecs.
     JXL: 'brotlicommon brotlidec brotlienc jxl jxl_cms jxl_threads',
     HEIF: 'heif libde265',
+    # Self-built jpegli 0.12.0 bridge: a single import-free DLL loaded lazily.
+    JPEGLI: 'jpegli',
 }
 VIPS_CONFIG = (
     'etc/fonts/fonts.conf',
@@ -46,11 +49,12 @@ VIPS_CONFIG = (
       type-dejavu type-ghostscript type-urw-base35-type1 type-urw-base35 type-windows type'''.split()),
     *(f'share/ImageMagick-7/{name}.xml' for name in ('english', 'francais', 'locale')),
 )
-EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-avif-8k intel-decode intel-heic-10 intel-heic intel-jpeg
+EXAMPLES = '''dng-cfa-jxl dng-cfa-restore dng-jxl dng-srgb16-tiff intel-avif-10 intel-avif intel-avif-8k intel-decode intel-heic-10 intel-heic intel-jpeg jpegli-photo
               jpeg-to-jxl jxl-lossless jxl-to-jpeg nvidia-avif-10 nvidia-avif nvidia-avif-8k nvidia-avif-hq nvidia-jpeg
               nvidia-avif-iq-plus nvidia-decode nvidia-heic-10 nvidia-heic preserve-png remove-gps-png
               srgb-png web-images vips-photo-srgb vips-smartcrop-webp vips-svg-gif'''
 JXL_LICENSES = 'brotli giflib highway libjpeg-turbo libjxl libpng libwebp sjpeg skcms zlib'
+JPEGLI_LICENSES = ('LICENSE', 'LICENSE.highway', 'LICENSE.libjpeg-turbo.md', 'LICENSE.lcms')
 SOURCE_NOTICES = ('lcms2-2.20/LICENSE', 'libheif-1.23.7/COPYING', 'libde265-1.1.3/COPYING',
                   'libjxl-0.13.0/PATENTS', 'vips-8.19.0/libvips/foreign/libnsgif/COPYING')
 NV_HEADERS = ('dynlink_cuda.h', 'dynlink_cuviddec.h', 'dynlink_nvcuvid.h', 'nvEncodeAPI.h')
@@ -88,6 +92,7 @@ START = '''imag2 {version} · Windows x64 便携版
 27. v43 对 google/wuffs 的 PNG 解码候选实测后不合入：Wuffs 没有 PNG 编码器，候选在所有实际 PNG 输入对照中均比现有 libvips 路径慢；仅保留负结果归档，生产不依赖 Wuffs。PNG 继续使用随包 libvips，发布包未包含私有 out/ 实验数据。
 28. v44 改进大图像素预算与硬编尺寸报错，并修正 Intel 超大单帧 AV1 的 level 声明，使独立软件完整解码通过。约 1 亿像素的照片可能超过默认像素/内存预算：8742×11656 原图的 JXL 严格重构实测可用 --max-pixels 120000000 --memory-mb 12288。AVIF/HEIC 原尺寸超过8192时仍需显式缩放，加载 examples/nvidia-avif-8k.json 或 examples/intel-avif-8k.json；其他比例须检查最终两边都是偶数。详情与完整命令见 docs/LARGE-IMAGES.md，默认资源预算未改。
 29. v45 为严格 JPEG→JXL、完整重构校验和 JXL→JPEG 恢复接入 libjxl 内部线程；v46 将 JXL→JPEG 恢复内存估算独立为 像素数×32+JXL源字节数×8+64MiB（编码仍按 像素数×96+JPEG源字节数×8+64MiB）。v47 起每任务默认 4 个内部线程，不随 --workers 变化；文件并发默认仍为 2，可显式使用 --workers 6。桌面用启动参数 --backend-threads N、CLI 用 --backend-threads 覆盖为 1..64；libvips 进程线程加载后固定，改变需重启。内存估算为保守准入值而非硬限制，线程数不能消除库内串行阶段或保证跑满 CPU。详情见 docs/LARGE-IMAGES.md。
+30. v48 新增“JPEG · jpegli”输出与 jpegli 工作流编码器（quality 1..100、background RGB，与 JPEG 共用表单、元数据与 ICC 策略）；jpegli 0.12.0 DLL 随包提供，由 LazyJpegli 懒加载——启动与普通 JPEG 任务不加载，只有 jpegli 编码预检/执行或显式 doctor/deps 探测才加载并校验桥 ABI。显式库路径可用 --jpegli-library 或 IMAG2_JPEGLI_DLL。JXL、AVIF/HEIC 硬件解码输入、ICC 保留/转换与交互预览已接入。桌面设置（文件并发、内部线程、内存/像素/输入/文件数上限、下载代理与离线开关）改动后自动写到程序同目录 imag2-settings.json，重启沿用（显式 --backend-threads 优先）；工作流预设仍只保存管线字段，不写入全局设置。依赖管理与关于使用同一份检测结果，必需运行库齐全时显示绿色“运行库齐全”，不再固定提示缺失。
 
 普通转换需要 libvips。旧工作流若指定 raster，请在副本中将 backend 改为 vips 或 auto，并在导出前检查预览。
 本软件按 GNU GPL-3.0-or-later 发布；第三方组件保留各自许可证，详见 COPYING、THIRD_PARTY_NOTICES.md、SOURCE-OFFER.md 与 licenses。
@@ -130,6 +135,8 @@ def inputs(root: Path) -> dict[str, Path]:
     for name in JXL_LICENSES.split():
         relative = f'{JXL}/licenses/LICENSE.{name}'
         files[relative] = root / relative
+    for name in JPEGLI_LICENSES:
+        files[f'licenses/jpegli/{name}'] = root / JPEGLI / name
     for relative in SOURCE_NOTICES:
         files[f'licenses/{relative}'] = root / 'third_party/sources' / relative
 
@@ -141,7 +148,7 @@ def inputs(root: Path) -> dict[str, Path]:
 
     lock = json.loads(files[LOCK].read_text(encoding='utf-8'))
     dependencies = {item['name']: item for item in lock['dependencies']}
-    for name in ('libvips', 'Little-CMS', 'libjxl', 'libheif-verify', 'libde265'):
+    for name in ('libvips', 'Little-CMS', 'libjxl', 'libheif-verify', 'libde265', 'jpegli'):
         binary = dependencies[name]['binary']
         runtime = files['third_party/' + binary['runtime']]
         # The upstream VIPS/JXL digests identify archives, not individual DLLs.

@@ -575,6 +575,7 @@ const GPU_SPEED: &[Choice] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutputFormat {
     Jpeg,
+    Jpegli,
     Png,
     Webp,
     Tiff,
@@ -589,8 +590,9 @@ pub enum OutputFormat {
     Vips(&'static str),
 }
 impl OutputFormat {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Jpeg,
+        Self::Jpegli,
         Self::Png,
         Self::Webp,
         Self::Tiff,
@@ -606,6 +608,7 @@ impl OutputFormat {
     pub fn key(self) -> &'static str {
         match self {
             Self::Jpeg => "jpeg",
+            Self::Jpegli => "jpegli",
             Self::Png => "png",
             Self::Webp => "webp_lossless",
             Self::Tiff => "tiff",
@@ -623,6 +626,7 @@ impl OutputFormat {
     pub fn label(self) -> &'static str {
         match self {
             Self::Jpeg => "JPEG",
+            Self::Jpegli => "JPEG · jpegli",
             Self::Png => "PNG",
             Self::Webp => "WebP 无损",
             Self::Tiff => "TIFF",
@@ -640,6 +644,9 @@ impl OutputFormat {
     pub fn description(self) -> &'static str {
         match self {
             Self::Jpeg => "有损照片编码。透明区域与指定 RGB 背景合成。",
+            Self::Jpegli => {
+                "有损照片编码，使用按需加载的 jpegli 编码器（质量 1–100），透明区域与指定 RGB 背景合成。解码、像素操作与验证仍由 libvips 完成。"
+            }
             Self::Png => "像素无损，支持透明度。压缩等级只影响速度与文件大小。",
             Self::Webp => "像素无损，支持透明度；当前编码器没有额外参数。",
             Self::Tiff => "单页像素无损输出，支持透明度；当前编码器没有额外参数。",
@@ -695,7 +702,7 @@ impl OutputFormat {
     }
     pub fn extension(self) -> &'static str {
         match self {
-            Self::Jpeg | Self::JxlToJpeg => "jpg",
+            Self::Jpeg | Self::Jpegli | Self::JxlToJpeg => "jpg",
             Self::DngJxl | Self::DngCfaJxl | Self::DngCfaRestore => "dng",
             Self::Png => "png",
             Self::Webp => "webp",
@@ -721,6 +728,7 @@ impl OutputFormat {
             } => Ok(Self::Heic),
             EncoderConfig::Heic { .. } => Err("HEIC 硬编码当前仅支持 8 位或 10 位 4:2:0。".into()),
             EncoderConfig::Jpeg { .. } => Ok(Self::Jpeg),
+            EncoderConfig::Jpegli { .. } => Ok(Self::Jpegli),
             EncoderConfig::Png { .. } => Ok(Self::Png),
             EncoderConfig::WebpLossless => Ok(Self::Webp),
             EncoderConfig::Tiff => Ok(Self::Tiff),
@@ -760,7 +768,7 @@ impl OutputFormat {
         ];
         match self {
             Self::Avif | Self::Heic => GPU,
-            Self::Jpeg => JPEG,
+            Self::Jpeg | Self::Jpegli => JPEG,
             Self::Png => PNG,
             Self::Jxl => JXL,
             Self::JpegToJxl | Self::DngJxl | Self::DngCfaJxl => RECONSTRUCTION,
@@ -774,7 +782,7 @@ impl OutputFormat {
             Self::Avif | Self::Heic => ["88", "balanced", "8", "cs420", "standard"]
                 .map(String::from)
                 .to_vec(),
-            Self::Jpeg => ["90", "255", "255", "255"].map(String::from).to_vec(),
+            Self::Jpeg | Self::Jpegli => ["90", "255", "255", "255"].map(String::from).to_vec(),
             Self::Png => vec!["default".into()],
             Self::Jxl => ["90", "false", "7"].map(String::from).to_vec(),
             Self::JpegToJxl | Self::DngJxl | Self::DngCfaJxl => vec!["7".into()],
@@ -789,6 +797,14 @@ impl OutputFormat {
         check_fields(&self.fields(), values)?;
         let encoder = match self {
             Self::Jpeg => EncoderConfig::Jpeg {
+                quality: number(&values[0], "JPEG 质量")?,
+                background: [
+                    number(&values[1], "背景 R")?,
+                    number(&values[2], "背景 G")?,
+                    number(&values[3], "背景 B")?,
+                ],
+            },
+            Self::Jpegli => EncoderConfig::Jpegli {
                 quality: number(&values[0], "JPEG 质量")?,
                 background: [
                     number(&values[1], "背景 R")?,
@@ -871,6 +887,10 @@ pub fn encoder_values(encoder: &EncoderConfig) -> Result<Vec<String>, String> {
     let format = OutputFormat::from_encoder(encoder)?;
     let values = match encoder {
         EncoderConfig::Jpeg {
+            quality,
+            background,
+        }
+        | EncoderConfig::Jpegli {
             quality,
             background,
         } => vec![
